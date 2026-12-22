@@ -263,8 +263,10 @@ function fillBots(humans: RosterEntry[]): RosterEntry[] {
     const have = out.filter((e) => e.team === t);
     have.forEach((e, i) => (e.slot = i));
     for (let k = have.length; k < TEAM_SIZE; k++) {
-      // A different weapon each match and each seat: bots show off the whole armoury.
-      const wpn = WEAPON_ORDER[(k * 3 + t * 5 + n + botRound * 2) % WEAPON_ORDER.length];
+      // Pair a sniper with mobile covering fire. Keep the usual rotation for human teammates.
+      const wpn = setup.skill === "ultimate" && have.length === 0
+        ? (k === 0 ? "longshot" : "blaster")
+        : WEAPON_ORDER[(k * 3 + t * 5 + n + botRound * 2) % WEAPON_ORDER.length];
       out.push({ id: nextId++, name: names[(n++ * 5 + setup.map * 3 + t) % names.length], team: t, weapon: wpn, bot: true, slot: k });
     }
   }
@@ -883,6 +885,7 @@ function setupControls(editable: boolean): string {
     <h2>地图</h2>${opt("map", MAPS.map((m, i) => [String(i), m.name]), String(setup.map))}
     <p class="small">${MAPS[setup.map].blurb}</p>
     <h2>机器人强度</h2>${opt("skill", (Object.keys(BOT_SKILL) as BotSkill[]).map((k) => [k, SKILL_NAME[k]]), setup.skill)}
+    ${setup.skill === "ultimate" ? '<p class="small">终极机器人会预判变向、闪避来弹。纯机器人队伍使用蓄力狙和速射枪。</p>' : ""}
     <h2>时长</h2>${opt("seconds", [["90", "90 秒"], ["180", "3 分钟"], ["300", "5 分钟"]], String(setup.seconds))}`;
 }
 function bindSetup(after: () => void): void {

@@ -6,7 +6,7 @@ const load = async (path) => (await runnerImport(`./src/${path}.ts`)).module;
 const { BotBrain, NavGrid } = await load("game/bot");
 const { World, Player } = await load("game/world");
 const { Arena, MAPS } = await load("world/map");
-const { WEAPON_ORDER } = await load("config");
+const { MOVE, SHOT, WEAPON_ORDER } = await load("config");
 const dt = 1 / 60;
 
 function step(world, brains, nav) {
@@ -37,10 +37,31 @@ function duel(weapon, distance) {
 }
 
 {
-  const { p, t, tick } = duel("longshot", 12);
-  for (let i = 0; i < 70; i++) tick();
+  const { p, t, tick } = duel("longshot", 24);
+  for (let i = 0; i < 50; i++) tick();
+  assert.equal(t.hp, 100, "do not waste partial beams outside their reach");
+  for (let i = 0; i < 20; i++) tick();
   assert.equal(p.kills, 1, "one fully charged beam should splat a healthy target");
   assert.equal(t.deaths, 1);
+}
+{
+  const { p, t, world, tick } = duel("longshot", 12);
+  // Reverse and jump during a close-range exchange.
+  for (let i = 0; i < 32; i++) {
+    t.c.mx = i < 15 ? 1 : -1;
+    t.c.jump = i === 6;
+    world.move(t, dt);
+    tick();
+  }
+  assert.equal(p.kills, 1, "quick beams beat a full charge in a close duel");
+}
+{
+  const { p, t, world, tick } = duel("blaster", 10);
+  // A fast incoming round on a collision course. A random strafe alone won't clear it.
+  world.spawnShot(t, t.weapon, t.pos.clone().set(0, 0.85, 4), t.vel.clone().set(0, 0, -30), 1, false);
+  for (let i = 0; i < 12; i++) tick();
+  assert.equal(p.hp, 100, "dodge a direct hit");
+  assert.ok(!p.onGround && world.shots.some((s) => s.owner === p.id), "keep shooting during the dodge");
 }
 {
   const { p, t, world, tick } = duel("cannon", 9);
@@ -66,13 +87,66 @@ function duel(weapon, distance) {
   assert.ok(world.shots.length > 0, "tap and release for a ranged brush fling");
 }
 {
-  const { p, world, tick } = duel("blaster", 8);
+  const { p, t, world, tick } = duel("blaster", 8);
   world.paint.splat(0, 0, 2, p.team, 1);
   p.ink = 0;
   tick();
   assert.ok(p.submerged && !p.c.fire, "refill even with an enemy in sight");
   for (let i = 0; i < 70; i++) tick();
-  assert.ok(p.ink > 0 && p.c.fire, "return to the fight");
+  assert.ok(p.ink > 0 && (t.hp < 100 || world.shots.some((s) => s.owner === p.id)), "return to the fight");
+}
+
+// A blaster player who leads moving targets, jumps and reverses strafe at varying intervals.
+// Keep this opponent independent of the bot so that combat regressions are visible.
+function strafeDuel(arena, nav, weapon, distance, seed, side) {
+  const world = new World(arena, true);
+  world.localId = seed;
+  const p = new Player(side, "bot", side, weapon, true, 0);
+  const t = new Player(1 - side, "strafer", 1 - side, "blaster", false, 0);
+  const bot = new BotBrain(p, "ultimate", seed);
+  let frame = 0;
+  const strafer = {
+    p: t,
+    update() {
+      const dx = p.pos.x - t.pos.x, dz = p.pos.z - t.pos.z;
+      const d = Math.hypot(dx, dz) || 1;
+      const sign = Math.sign(Math.sin(frame * (0.075 + 0.007 * (seed % 9)) + seed));
+      t.c.mx = -dz / d * sign;
+      t.c.mz = dx / d * sign;
+      t.c.jump = frame % (63 + seed % 21) === seed % 32;
+      const lead = Math.max(0, d - SHOT.muzzleOffset) / t.w.speed;
+      const y = Math.max(0, p.pos.y + p.vel.y * lead - 0.5 * MOVE.gravity * lead ** 2);
+      t.c.yaw = Math.atan2(dx + p.vel.x * lead, dz + p.vel.z * lead);
+      t.c.pitch = Math.atan2(y + 0.8 - t.pos.y - SHOT.muzzleHeight + 0.5 * SHOT.gravity * lead ** 2, d) - SHOT.lift;
+      t.c.fire = true;
+    },
+  };
+  const brains = side ? [strafer, bot] : [bot, strafer];
+  for (const { p } of brains) {
+    world.add(p);
+    p.pos.set(0, 0, distance * (p.team - 0.5));
+    p.shieldT = 0;
+  }
+  for (; frame < 8 * 60 && !p.dead && !t.dead; frame++) step(world, brains, nav);
+  return t.dead && !p.dead;
+}
+
+{
+  const arena = new Arena({ ...MAPS[0], solids: [], halfX: 25, halfZ: 28 });
+  const nav = new NavGrid(arena);
+  for (const weapon of ["blaster", "longshot"]) {
+    let wins = 0, games = 0;
+    for (const distance of [7, 12, 19]) {
+      for (let seed = 10; seed < 34; seed++) {
+        for (const side of [0, 1]) {
+          if (strafeDuel(arena, nav, weapon, distance, seed, side)) wins++;
+          games++;
+        }
+      }
+    }
+    console.log(`Ultimate ${weapon} won ${wins}/${games} duels against a strafing blaster.`);
+    assert.ok(wins > games / 2, `${weapon} should win a majority of strafing duels`);
+  }
 }
 
 // Equal weapons, swap sides, score by final territory rather than cumulative paint or kills.
