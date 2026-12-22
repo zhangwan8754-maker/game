@@ -85,6 +85,17 @@ export class Player {
   }
 }
 
+/** Movement speed for the current stance, shared with the combat movement forecast. */
+export function moveSpeed(p: Player, enemy: boolean): number {
+  let speed = MOVE.walk;
+  if (p.swim) speed = p.submerged ? MOVE.swim : enemy ? MOVE.enemyInkWalk * 0.8 : MOVE.swimAir;
+  else if (enemy) speed = MOVE.enemyInkWalk;
+  if (p.firing && !p.swim) speed *= p.w.walkWhileFiring;
+  if (p.w.kind === "charge" && p.charge > 0) speed *= 0.5;
+  if (p.specialT >= 0) speed *= 0.3;
+  return speed;
+}
+
 export interface Shot {
   owner: number;
   team: Team;
@@ -264,12 +275,7 @@ export class World {
     const enemy = under !== 0 && !own;
     p.swim = c.swim && p.specialT < 0 && !p.firing;
     p.submerged = p.swim && own && p.onGround;
-    let speed = MOVE.walk;
-    if (p.swim) speed = p.submerged ? MOVE.swim : enemy ? MOVE.enemyInkWalk * 0.8 : MOVE.swimAir;
-    else if (enemy) speed = MOVE.enemyInkWalk;
-    if (p.firing && !p.swim) speed *= p.w.walkWhileFiring;
-    if (p.w.kind === "charge" && p.charge > 0) speed *= 0.5;
-    if (p.specialT >= 0) speed *= 0.3;
+    const speed = moveSpeed(p, enemy);
     const want = _v.set(c.mx, 0, c.mz);
     if (want.lengthSq() > 1) want.normalize();
     want.multiplyScalar(speed);
@@ -527,7 +533,7 @@ export class World {
     // Shots.
     for (const s of this.shots) {
       if (s.dead) continue;
-      s.vel.y -= (s.travelled > s.range ? 30 : SHOT.gravity) * dt;
+      s.vel.y -= (s.travelled > s.range ? SHOT.lateGravity : SHOT.gravity) * dt;
       const step = s.vel.length() * dt;
       s.travelled += step;
       const nx = s.pos.x + s.vel.x * dt;

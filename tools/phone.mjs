@@ -48,6 +48,13 @@ async function run(upright) {
     const ps = [...window.__ink.world.players.values()];
     return ps.length === 4 && ps.filter((p) => p.team === 0).length === 2;
   }));
+  if (upright) {
+    const rivals = await page.evaluate(() => {
+      const ps = window.__ink.world.players;
+      return [...ps.values()].filter((p) => p.team !== ps.get(window.__ink.myId).team).map((p) => p.weapon).sort();
+    });
+    check(`${tag}: ultimate opponents cover both ranges`, rivals.join() === "blaster,longshot", rivals.join());
+  }
 
   // Test swimming at spawn, before an ultimate bot can splat the player mid-toggle.
   await tapEl("#touch .b-swim");
@@ -58,13 +65,19 @@ async function run(upright) {
   const s2 = await me(page);
   check(`${tag}: SWIM toggles`, s1.swim === true && s2.swim === false, `on=${s1.swim} off=${s2.swim}`);
 
-  // Walk: thumb down on the left of the game, push "up" (forward on the game's screen).
+  // Walk and fire together from spawn. A separate unarmed run can end in a splat
+  // before we even press FIRE against the ultimate sniper.
+  const fire = await centre(page, "#touch .b-fire");
+  const turfBefore = await page.evaluate(() => window.__ink.world.players.get(window.__ink.myId).turf);
   const a = await me(page);
   await start(1, 140, 300);
   await move(1, 140, 230);
+  await touch.start(3, ...fire);
   await page.waitForTimeout(1500);
   const b = await me(page);
-  await touch.end(1);
+  const turfAfter = await page.evaluate(() => window.__ink.world.players.get(window.__ink.myId).turf);
+  check(`${tag}: FIRE shoots ink`, b.ink < a.ink - 5, `ink ${a.ink.toFixed(0)} -> ${b.ink.toFixed(0)}`);
+  check(`${tag}: FIRE paints turf`, turfAfter > turfBefore, `turf ${turfBefore.toFixed(0)} -> ${turfAfter.toFixed(0)}`);
   const dx = b.x - a.x;
   const dz = b.z - a.z;
   const walked = Math.hypot(dx, dz);
@@ -72,34 +85,23 @@ async function run(upright) {
   const fwd = (dx * Math.sin(a.cam[0]) + dz * Math.cos(a.cam[0])) / (walked || 1);
   check(`${tag}: stick up walks forward`, walked > 2 && fwd > 0.8, `moved ${walked.toFixed(2)} m, forward ${fwd.toFixed(2)}`);
 
-  // Look: drag right on the right side turns the camera right (yaw goes down).
-  await start(2, 560, 200);
-  await move(2, 660, 200);
-  await touch.end(2);
-  const c = await me(page);
-  check(`${tag}: drag right turns right`, c.cam[0] < b.cam[0] - 0.3, `yaw ${b.cam[0].toFixed(2)} -> ${c.cam[0].toFixed(2)}`);
-
-  // Fire while walking (two thumbs), and aim by dragging the fire thumb left.
-  const fire = await centre(page, "#touch .b-fire");
-  const inkBefore = (await me(page)).ink;
-  const turfBefore = await page.evaluate(() => window.__ink.world.players.get(window.__ink.myId).turf);
-  await start(1, 140, 300);
-  await move(1, 140, 240);
-  await touch.start(3, ...fire);
-  await page.waitForTimeout(300);
+  // Aim by dragging the fire thumb left while still walking.
   await page.screenshot({ path: `shots/phone-${tag}-2-firing.png` });
   const yawBeforeAim = (await me(page)).cam[0];
   // 80 px left in game coordinates.
   const fireG = upright ? [fire[1], PHONE.height - fire[0]] : fire;
   await move(3, fireG[0] - 80, fireG[1]);
-  await page.waitForTimeout(1200);
-  const d = await me(page);
-  const turfAfter = await page.evaluate(() => window.__ink.world.players.get(window.__ink.myId).turf);
+  const c = await me(page);
   await touch.end(3);
   await touch.end(1);
-  check(`${tag}: FIRE shoots ink`, d.ink < inkBefore - 5, `ink ${inkBefore.toFixed(0)} -> ${d.ink.toFixed(0)}`);
-  check(`${tag}: FIRE paints turf`, turfAfter > turfBefore, `turf ${turfBefore.toFixed(0)} -> ${turfAfter.toFixed(0)}`);
-  check(`${tag}: dragging the FIRE thumb left aims left`, d.cam[0] > yawBeforeAim + 0.2, `yaw ${yawBeforeAim.toFixed(2)} -> ${d.cam[0].toFixed(2)}`);
+  check(`${tag}: dragging the FIRE thumb left aims left`, c.cam[0] > yawBeforeAim + 0.2, `yaw ${yawBeforeAim.toFixed(2)} -> ${c.cam[0].toFixed(2)}`);
+
+  // Look: drag right on the right side turns the camera right (yaw goes down).
+  await start(2, 560, 200);
+  await move(2, 660, 200);
+  await touch.end(2);
+  const d = await me(page);
+  check(`${tag}: drag right turns right`, d.cam[0] < c.cam[0] - 0.3, `yaw ${c.cam[0].toFixed(2)} -> ${d.cam[0].toFixed(2)}`);
 
   await page.waitForTimeout(1500);
   await page.screenshot({ path: `shots/phone-${tag}-3-match.png` });

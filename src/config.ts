@@ -201,7 +201,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
 export const WEAPON_ORDER: WeaponId[] = ["blaster", "scatter", "gatling", "cannon", "roller", "brush", "longshot"];
 
 /** Shared by the shot simulation and bots predicting the flight of a blob. */
-export const SHOT = { muzzleHeight: 1.15, muzzleOffset: 0.5, gravity: 7, lift: 0.035, flingLift: 0.16, flingSpeed: 0.8 };
+export const SHOT = { muzzleHeight: 1.15, muzzleOffset: 0.5, gravity: 7, lateGravity: 30, lift: 0.035, flingLift: 0.16, flingSpeed: 0.8 };
 export const BEAM = { minCharge: 0.12, partialDamage: 40, reach: (charge: number) => 0.45 + 0.55 * charge };
 export const BOMB = { ink: 65, fuse: 0.7, radius: 3.4, damageNear: 180, damageFar: 40, speed: 13, up: 7 };
 export const SPECIAL = { radius: 5.2, damage: 160, rise: 0.55 };
@@ -221,7 +221,7 @@ export const BOT_SKILL = {
   /** 地狱: near-perfect aim, quick to react and rethink, dodges, focuses the weakest, specials at once. */
   legend: { aim: 0.012, react: 0.09, bombs: 0.9, think: 0.18, strafe: 0.3, holdSpecial: 2.5, sense: 8, hop: 0.9, refill: 26, focus: true },
   /** 终极: predict shots and use each weapon's best engagement distance. */
-  ultimate: { aim: 0.003, react: 0.04, bombs: 1.5, think: 0.09, strafe: 0.22, holdSpecial: 3, sense: 8, hop: 1.1, refill: 23, focus: true },
+  ultimate: { aim: 0.002, react: 0.015, bombs: 1.5, think: 0.05, strafe: 0.23, holdSpecial: 3, sense: 8, hop: 0, refill: 23, focus: true },
 } as const;
 export type BotSkill = keyof typeof BOT_SKILL;
 

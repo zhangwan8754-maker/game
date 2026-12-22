@@ -4,9 +4,10 @@
  * in sight and range: aim with a skill-dependent error, strafe, fire, the odd bomb and the
  * special), and refilling (swim in own ink when the tank runs low).
  */
-import { BEAM, BOMB, BOT_SKILL, type BotSkill, MOVE, SHOT, SPECIAL } from "../config";
+import { BOMB, BOT_SKILL, type BotSkill, MOVE, SHOT, SPECIAL } from "../config";
 import type { Arena } from "../world/map";
 import { hashRng } from "../world/paint";
+import { AimTrack, ENGAGE, footwork, holdTrigger } from "./combat";
 import type { Player, World } from "./world";
 
 export class NavGrid {
@@ -114,48 +115,8 @@ export class NavGrid {
 type Mode = "paint" | "fight" | "refill";
 const PATCH_OFFSETS = [[-2, 0], [2, 0], [0, -2], [0, 2]];
 
-/** Estimate time to impact twice to account for motion towards/away from the shooter.
- * The longshot hits instantly. Other shots drop, and a roller tap launches a slower fan. */
-function predictAim(p: Player, t: Player, arena: Arena): [number, number] {
-  const w = p.w;
-  const dx = t.pos.x - p.pos.x;
-  const dz = t.pos.z - p.pos.z;
-  const speed = w.speed * (w.kind === "roller" ? SHOT.flingSpeed : 1);
-  let time = 0;
-  for (let i = 0; speed > 0 && i < 2; i++) {
-    const dist = Math.hypot(dx + t.vel.x * time, dz + t.vel.z * time);
-    time = Math.max(0, dist - SHOT.muzzleOffset) / speed;
-  }
-  const x = dx + t.vel.x * time;
-  const z = dz + t.vel.z * time;
-  let height = t.pos.y;
-  if (!t.onGround) {
-    const ground = arena.height(t.pos.x, t.pos.z);
-    height = Math.max(ground, height + t.vel.y * time - 0.5 * MOVE.gravity * time * time);
-  }
-  const centre = t.submerged && w.kind !== "charge" ? 0.2 : 0.8;
-  const dy = height + centre - (p.pos.y + SHOT.muzzleHeight) + 0.5 * SHOT.gravity * time * time;
-  const lift = w.kind === "roller" ? SHOT.flingLift : w.kind === "auto" ? SHOT.lift : 0;
-  return [Math.atan2(x, z), Math.atan2(dy, Math.max(0.3, Math.hypot(x, z) - SHOT.muzzleOffset)) - lift];
-}
-
-/** Whether to hold the trigger this step. A release fires a beam or a roller tap. */
-function ultimateFire(p: Player, t: Player, d: number, dt: number): boolean {
-  const w = p.w;
-  if (w.kind === "charge") {
-    // Only release early if the partial beam can finish the target.
-    const finish = t.hp <= BEAM.partialDamage && p.charge > BEAM.minCharge && d < w.range * BEAM.reach(p.charge);
-    return p.charge < 1 && !finish;
-  }
-  if (w.kind === "roller") {
-    // Hold to run in and flatten enemies. Tap for ranged fans and rapid brush hits.
-    const roll = d > w.range * 0.8 || (w.id === "roller" && d < 3);
-    return roll || (p.heldFor === 0 && p.fireCD <= dt);
-  }
-  return d < w.range + 2 || !!w.windup;
-}
-
 export class BotBrain {
+  private readonly track = new AimTrack();
   private path: [number, number][] = [];
   private mode: Mode = "paint";
   private thinkT = 0;
@@ -169,6 +130,7 @@ export class BotBrain {
   private aimErrYaw = 0;
   private aimErrPitch = 0;
   private fullFor = 0;
+  private swimT = 0;
   private readonly R: () => number;
 
   constructor(
@@ -188,12 +150,14 @@ export class BotBrain {
     if (p.dead) {
       this.path = [];
       if (ultimate) {
-        this.thinkT = 0;
+        this.thinkT = this.swimT = 0;
         this.target = null;
+        this.track.reset();
       }
       c.mx = c.mz = 0;
       return;
     }
+    this.swimT -= dt;
     this.thinkT -= dt;
     if (this.thinkT <= 0) {
       this.thinkT = S.think + this.R() * S.think * 0.55;
@@ -223,12 +187,12 @@ export class BotBrain {
       this.strafeT -= dt;
       if (this.strafeT <= 0) {
         this.strafeT = S.strafe + this.R() * S.strafe * 1.8;
-        this.strafe = this.R() < 0.5 ? -1 : 1;
+        this.strafe = ultimate ? -this.strafe : this.R() < 0.5 ? -1 : 1;
         this.aimErrYaw = (this.R() - 0.5) * 2 * S.aim;
         this.aimErrPitch = (this.R() - 0.5) * S.aim;
       }
       if (ultimate) {
-        [yaw, pitch] = predictAim(p, t, world.arena);
+        [yaw, pitch] = this.track.aim(p, t, world.arena, dt);
       } else {
         const lead = w.kind === "charge" ? 0 : d / Math.max(w.speed, 1);
         yaw = Math.atan2(dx + t.vel.x * lead, dz + t.vel.z * lead);
@@ -239,25 +203,11 @@ export class BotBrain {
       }
       yaw += this.aimErrYaw;
       pitch += this.aimErrPitch;
-      let want = w.kind === "roller" ? 0.8 : w.kind === "charge" ? w.range * 0.6 : w.range * 0.7;
-      if (ultimate && w.pellets) want = 2.4;
-      const fx = dx / (d || 1);
-      const fz = dz / (d || 1);
-      const push = d > want + 1 ? 1 : d < want - 2 ? -0.7 : 0;
-      const side = this.strafe * (w.kind === "charge" ? 0.3 : 0.8);
-      mx = fx * push - fz * side;
-      mz = fz * push + fx * side;
-      if (ultimate && (w.kind === "roller" || p.specialT >= 0)) {
-        // Drive the roller (or the special's landing point) straight through the target.
-        mx = fx;
-        mz = fz;
-      }
       this.seenT += dt;
-      // Hop now and then to be harder to hit.
-      if (S.hop > 0 && p.onGround && !(ultimate && w.kind === "roller") && this.R() < S.hop * dt) c.jump = true;
       if (ultimate) {
+        [mx, mz, c.jump] = footwork(p, t, world, this.strafe);
         // Keep a beam charged or the gatling spinning while acquiring a new target.
-        c.fire = this.seenT > S.react ? ultimateFire(p, t, d, dt) : p.charge > 0 || (!!w.windup && p.heldFor > 0);
+        c.fire = this.seenT > S.react ? holdTrigger(p, t, d, dt) : p.charge > 0 || (!!w.windup && p.heldFor > 0);
         // Throw beyond short weapon range. Firing first would spend the cooldown.
         const throwRange = d > Math.max(8, w.range + 0.5) && d < 12;
         if (this.seenT > S.react && throwRange && p.ink > BOMB.ink + S.refill && p.fireCD <= dt && this.R() < S.bombs * dt) {
@@ -265,26 +215,50 @@ export class BotBrain {
           c.bomb = true;
           pitch = 0.15;
         }
-      } else if (this.seenT > S.react) {
-        if (w.kind === "charge") {
-          // Charge, then let go once aimed and full (or the target is close).
-          c.fire = !(p.charge >= 0.98 || (p.charge > 0.5 && d < 8));
-        } else if (w.kind === "roller") c.fire = d < 6;
-        else c.fire = d < w.range + 2;
-        if (d > 7 && d < 14 && p.ink > 75 && this.R() < S.bombs * dt * 0.8) c.bomb = true;
+      } else {
+        const want = w.kind === "roller" ? 0.8 : w.kind === "charge" ? w.range * 0.6 : w.range * 0.7;
+        const fx = dx / (d || 1);
+        const fz = dz / (d || 1);
+        const push = d > want + 1 ? 1 : d < want - 2 ? -0.7 : 0;
+        const side = this.strafe * (w.kind === "charge" ? 0.3 : 0.8);
+        mx = fx * push - fz * side;
+        mz = fz * push + fx * side;
+        if (S.hop > 0 && p.onGround && this.R() < S.hop * dt) c.jump = true;
+        if (this.seenT > S.react) {
+          if (w.kind === "charge") {
+            c.fire = !(p.charge >= 0.98 || (p.charge > 0.5 && d < 8));
+          } else if (w.kind === "roller") c.fire = d < 6;
+          else c.fire = d < w.range + 2;
+          if (d > 7 && d < 14 && p.ink > 75 && this.R() < S.bombs * dt * 0.8) c.bomb = true;
+        }
       }
       if (p.special >= w.special && d < (ultimate ? SPECIAL.radius : 7)) c.special = true;
     } else if (this.mode === "refill") {
       const own = world.paint.ownerAt(p.pos.x, p.pos.z) === p.team + 1;
       c.swim = own;
+      if (ultimate && own && t && !t.dead) {
+        const d = Math.hypot(p.pos.x - t.pos.x, p.pos.z - t.pos.z) || 1;
+        const x = (p.pos.x - t.pos.x) / d, z = (p.pos.z - t.pos.z) / d;
+        if (world.paint.ownerAt(p.pos.x + x, p.pos.z + z) === p.team + 1) {
+          mx = x;
+          mz = z;
+        }
+      }
       if (!own && this.path.length === 0 && !ultimate) c.fire = p.ink > 10;
     } else {
       // Paint: ink the ground ahead as we go.
       if (ultimate && w.kind !== "roller") {
-        // Sweep across the route so consecutive shots cover fresh ground.
-        if (ml > 0.1) yaw += Math.sin(world.clock * 3 + p.id) * 0.85;
-        pitch = w.kind === "charge" ? -0.06 : -0.16;
-        c.fire = w.kind === "auto" || p.charge < 0.2;
+        if (w.kind === "charge") {
+          // Lay down a lane, then swim it. Continuous charging slows a sniper to a crawl.
+          pitch = -0.06;
+          c.fire = this.swimT <= 0 && p.charge < 0.18;
+          if (!c.fire && p.charge > 0) this.swimT = 0.65;
+        } else {
+          // Sweep across the route so consecutive shots cover fresh ground.
+          if (ml > 0.1) yaw += Math.sin(world.clock * 3 + p.id) * 0.85;
+          pitch = -0.16;
+          c.fire = true;
+        }
       } else if (w.kind === "auto") c.fire = p.ink > 15;
       else if (w.kind === "roller") c.fire = p.ink > 5;
       else {
@@ -303,6 +277,13 @@ export class BotBrain {
       if (this.fullFor > S.holdSpecial) c.special = true;
     } else this.fullFor = 0;
     if (ultimate) {
+      if (this.mode === "paint" && this.swimT > 0 && p.charge === 0 && ml > 0.1) c.swim = true;
+      // Use the recovery between scatter/cannon shots to reposition or close the gap.
+      if (this.mode === "fight" && !c.fire && p.fireCD > dt && p.heldFor === 0 && w.rate > 0.15) c.swim = true;
+      if (t && this.mode === "fight" && w.kind === "roller" && p.pos.distanceTo(t.pos) > w.range * 0.85 && (onOwn || w.id === "roller")) {
+        c.fire = false;
+        c.swim = true;
+      }
       if (c.special || c.bomb) c.swim = false;
       for (const b of world.bombs) {
         if (b.team === p.team || !b.landed) continue;
@@ -348,7 +329,7 @@ export class BotBrain {
     for (const q of world.players.values()) {
       if (q.team === p.team || q.dead || (ultimate && q.shieldT > 0)) continue;
       const d = p.pos.distanceTo(q.pos);
-      const range = p.w.range + 5;
+      const range = ultimate ? ENGAGE[p.weapon] : p.w.range + 5;
       if (d > range || (q.submerged && d > S.sense)) continue;
       const f = a.raycast(p.pos.x, p.pos.y + 1.2, p.pos.z, q.pos.x, q.pos.y + 0.9, q.pos.z);
       if (f < 0.98) continue;
@@ -360,7 +341,8 @@ export class BotBrain {
       }
     }
     // Don't keep pulling an empty trigger in a duel. Rejoin quickly once we can fire again.
-    const needsInk = ultimate && (p.ink < Math.max(5, p.w.ink) || (this.mode === "refill" && p.ink < 45));
+    const reserve = p.w.kind === "charge" && best && p.pos.distanceTo(best.pos) < 15 ? 8 : Math.max(5, p.w.ink);
+    const needsInk = ultimate && (p.ink < reserve || (this.mode === "refill" && p.ink < 45));
     if (best && !needsInk) {
       if (this.target !== best) this.seenT = 0;
       this.target = best;
@@ -368,7 +350,8 @@ export class BotBrain {
       this.path = [];
       return;
     }
-    this.target = null;
+    this.target = needsInk ? best : null;
+    this.track.reset();
     if (needsInk || p.ink < S.refill || (this.mode === "refill" && p.ink < 85)) {
       if (ultimate && this.mode !== "refill") this.path = [];
       this.mode = "refill";
@@ -402,6 +385,8 @@ export class BotBrain {
       if (!want(o)) continue;
       let s = -r * 0.3 + (o !== 0 ? 3 : 0) + z * forward * 0.08 + this.R() * 2;
       if (this.skill === "ultimate" && this.mode === "paint") {
+        // Push out of our half quickly on the opening and on respawn.
+        if (p.pos.z * forward < -a.def.halfZ * 0.5) s += Math.min(10, (z - p.pos.z) * forward * 0.55);
         // Prefer a patch worth repainting over an isolated gap in our own ink.
         for (const [dx, dz] of PATCH_OFFSETS) {
           if (!a.inside(x + dx, z + dz)) continue;
