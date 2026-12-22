@@ -36,12 +36,27 @@ async function run(upright) {
   await page.screenshot({ path: `shots/phone-${tag}-1-menu.png` });
   await tapEl("#vbots");
   await page.waitForSelector("#start");
+  const skill = "[data-group=skill]";
+  check(`${tag}: default bot skill is normal`, await page.locator(`${skill} .sel`).getAttribute("data-v") === "fresh");
+  if (upright) {
+    await tapEl(`${skill} [data-v=ultimate]`);
+    check(`${tag}: select ultimate by touch`, await page.locator(`${skill} .sel`).textContent() === "终极");
+  }
   await tapEl("#start");
   await page.waitForFunction(() => window.__ink.world?.state === "play", null, { timeout: 20000 });
   check(`${tag}: 2 v 2, two a side`, await page.evaluate(() => {
     const ps = [...window.__ink.world.players.values()];
     return ps.length === 4 && ps.filter((p) => p.team === 0).length === 2;
   }));
+
+  // Test swimming at spawn, before an ultimate bot can splat the player mid-toggle.
+  await tapEl("#touch .b-swim");
+  await page.waitForTimeout(300);
+  const s1 = await me(page);
+  await tapEl("#touch .b-swim");
+  await page.waitForTimeout(300);
+  const s2 = await me(page);
+  check(`${tag}: SWIM toggles`, s1.swim === true && s2.swim === false, `on=${s1.swim} off=${s2.swim}`);
 
   // Walk: thumb down on the left of the game, push "up" (forward on the game's screen).
   const a = await me(page);
@@ -85,15 +100,6 @@ async function run(upright) {
   check(`${tag}: FIRE shoots ink`, d.ink < inkBefore - 5, `ink ${inkBefore.toFixed(0)} -> ${d.ink.toFixed(0)}`);
   check(`${tag}: FIRE paints turf`, turfAfter > turfBefore, `turf ${turfBefore.toFixed(0)} -> ${turfAfter.toFixed(0)}`);
   check(`${tag}: dragging the FIRE thumb left aims left`, d.cam[0] > yawBeforeAim + 0.2, `yaw ${yawBeforeAim.toFixed(2)} -> ${d.cam[0].toFixed(2)}`);
-
-  // Swim: a tap toggles it on, another tap off.
-  await tapEl("#touch .b-swim");
-  await page.waitForTimeout(300);
-  const s1 = await me(page);
-  await tapEl("#touch .b-swim");
-  await page.waitForTimeout(300);
-  const s2 = await me(page);
-  check(`${tag}: SWIM toggles`, s1.swim === true && s2.swim === false, `on=${s1.swim} off=${s2.swim}`);
 
   await page.waitForTimeout(1500);
   await page.screenshot({ path: `shots/phone-${tag}-3-match.png` });

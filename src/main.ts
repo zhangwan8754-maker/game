@@ -874,7 +874,7 @@ function menu(): void {
   on("#help", help);
 }
 
-const SKILL_NAME: Record<BotSkill, string> = { chill: "休闲", fresh: "普通", fierce: "凶猛", legend: "地狱" };
+const SKILL_NAME: Record<BotSkill, string> = { chill: "休闲", fresh: "普通", fierce: "凶猛", legend: "地狱", ultimate: "终极" };
 
 function setupControls(editable: boolean): string {
   const opt = (id: string, items: [string, string][], cur: string) =>
