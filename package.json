@@ -10,6 +10,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --port 5420 --strictPort",
     "typecheck": "tsc --noEmit",
+    "test:bots": "node tools/bot-skill.mjs",
     "test:phone": "node tools/phone.mjs",
     "test:online": "node tools/phone-online.mjs",
     "test:content": "node tools/content.mjs"

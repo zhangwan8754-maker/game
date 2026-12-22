@@ -4,7 +4,7 @@
  * in sight and range: aim with a skill-dependent error, strafe, fire, the odd bomb and the
  * special), and refilling (swim in own ink when the tank runs low).
  */
-import { BOT_SKILL, type BotSkill, MOVE } from "../config";
+import { BEAM, BOMB, BOT_SKILL, type BotSkill, MOVE, SHOT, SPECIAL } from "../config";
 import type { Arena } from "../world/map";
 import { hashRng } from "../world/paint";
 import type { Player, World } from "./world";
@@ -112,6 +112,48 @@ export class NavGrid {
 }
 
 type Mode = "paint" | "fight" | "refill";
+const PATCH_OFFSETS = [[-2, 0], [2, 0], [0, -2], [0, 2]];
+
+/** Estimate time to impact twice to account for motion towards/away from the shooter.
+ * The longshot hits instantly. Other shots drop, and a roller tap launches a slower fan. */
+function predictAim(p: Player, t: Player, arena: Arena): [number, number] {
+  const w = p.w;
+  const dx = t.pos.x - p.pos.x;
+  const dz = t.pos.z - p.pos.z;
+  const speed = w.speed * (w.kind === "roller" ? SHOT.flingSpeed : 1);
+  let time = 0;
+  for (let i = 0; speed > 0 && i < 2; i++) {
+    const dist = Math.hypot(dx + t.vel.x * time, dz + t.vel.z * time);
+    time = Math.max(0, dist - SHOT.muzzleOffset) / speed;
+  }
+  const x = dx + t.vel.x * time;
+  const z = dz + t.vel.z * time;
+  let height = t.pos.y;
+  if (!t.onGround) {
+    const ground = arena.height(t.pos.x, t.pos.z);
+    height = Math.max(ground, height + t.vel.y * time - 0.5 * MOVE.gravity * time * time);
+  }
+  const centre = t.submerged && w.kind !== "charge" ? 0.2 : 0.8;
+  const dy = height + centre - (p.pos.y + SHOT.muzzleHeight) + 0.5 * SHOT.gravity * time * time;
+  const lift = w.kind === "roller" ? SHOT.flingLift : w.kind === "auto" ? SHOT.lift : 0;
+  return [Math.atan2(x, z), Math.atan2(dy, Math.max(0.3, Math.hypot(x, z) - SHOT.muzzleOffset)) - lift];
+}
+
+/** Whether to hold the trigger this step. A release fires a beam or a roller tap. */
+function ultimateFire(p: Player, t: Player, d: number, dt: number): boolean {
+  const w = p.w;
+  if (w.kind === "charge") {
+    // Only release early if the partial beam can finish the target.
+    const finish = t.hp <= BEAM.partialDamage && p.charge > BEAM.minCharge && d < w.range * BEAM.reach(p.charge);
+    return p.charge < 1 && !finish;
+  }
+  if (w.kind === "roller") {
+    // Hold to run in and flatten enemies. Tap for ranged fans and rapid brush hits.
+    const roll = d > w.range * 0.8 || (w.id === "roller" && d < 3);
+    return roll || (p.heldFor === 0 && p.fireCD <= dt);
+  }
+  return d < w.range + 2 || !!w.windup;
+}
 
 export class BotBrain {
   private path: [number, number][] = [];
@@ -141,9 +183,14 @@ export class BotBrain {
     const p = this.p;
     const c = p.c;
     const S = BOT_SKILL[this.skill];
+    const ultimate = this.skill === "ultimate";
     c.fire = c.bomb = c.special = c.jump = false;
     if (p.dead) {
       this.path = [];
+      if (ultimate) {
+        this.thinkT = 0;
+        this.target = null;
+      }
       c.mx = c.mz = 0;
       return;
     }
@@ -173,10 +220,6 @@ export class BotBrain {
       const dx = t.pos.x - p.pos.x;
       const dz = t.pos.z - p.pos.z;
       const d = Math.hypot(dx, dz);
-      // Lead the target a little.
-      const lead = w.kind === "charge" ? 0 : d / Math.max(w.speed, 1);
-      const ax = dx + t.vel.x * lead;
-      const az = dz + t.vel.z * lead;
       this.strafeT -= dt;
       if (this.strafeT <= 0) {
         this.strafeT = S.strafe + this.R() * S.strafe * 1.8;
@@ -184,20 +227,45 @@ export class BotBrain {
         this.aimErrYaw = (this.R() - 0.5) * 2 * S.aim;
         this.aimErrPitch = (this.R() - 0.5) * S.aim;
       }
-      yaw = Math.atan2(ax, az) + this.aimErrYaw;
-      // Blast weapons aim at the feet (the burst catches a near miss); the rest at the body.
-      const aimY = w.blast ? 0.25 : 0.7;
-      pitch = Math.atan2(t.pos.y + aimY - (p.pos.y + 1.15), d) + this.aimErrPitch + (w.kind === "auto" ? Math.min(0.12, d * 0.006 * (30 / Math.max(w.speed, 1))) : 0);
-      const want = w.kind === "roller" ? 0.8 : w.kind === "charge" ? w.range * 0.6 : w.range * 0.7;
+      if (ultimate) {
+        [yaw, pitch] = predictAim(p, t, world.arena);
+      } else {
+        const lead = w.kind === "charge" ? 0 : d / Math.max(w.speed, 1);
+        yaw = Math.atan2(dx + t.vel.x * lead, dz + t.vel.z * lead);
+        // Blast weapons aim at the feet (the burst catches a near miss); the rest at the body.
+        const aimY = w.blast ? 0.25 : 0.7;
+        pitch = Math.atan2(t.pos.y + aimY - (p.pos.y + SHOT.muzzleHeight), d);
+        if (w.kind === "auto") pitch += Math.min(0.12, d * 0.006 * (30 / Math.max(w.speed, 1)));
+      }
+      yaw += this.aimErrYaw;
+      pitch += this.aimErrPitch;
+      let want = w.kind === "roller" ? 0.8 : w.kind === "charge" ? w.range * 0.6 : w.range * 0.7;
+      if (ultimate && w.pellets) want = 2.4;
       const fx = dx / (d || 1);
       const fz = dz / (d || 1);
       const push = d > want + 1 ? 1 : d < want - 2 ? -0.7 : 0;
-      mx = fx * push + -fz * this.strafe * (w.kind === "charge" ? 0.3 : 0.8);
-      mz = fz * push + fx * this.strafe * (w.kind === "charge" ? 0.3 : 0.8);
+      const side = this.strafe * (w.kind === "charge" ? 0.3 : 0.8);
+      mx = fx * push - fz * side;
+      mz = fz * push + fx * side;
+      if (ultimate && (w.kind === "roller" || p.specialT >= 0)) {
+        // Drive the roller (or the special's landing point) straight through the target.
+        mx = fx;
+        mz = fz;
+      }
       this.seenT += dt;
       // Hop now and then to be harder to hit.
-      if (S.hop > 0 && p.onGround && this.R() < S.hop * dt) c.jump = true;
-      if (this.seenT > S.react) {
+      if (S.hop > 0 && p.onGround && !(ultimate && w.kind === "roller") && this.R() < S.hop * dt) c.jump = true;
+      if (ultimate) {
+        // Keep a beam charged or the gatling spinning while acquiring a new target.
+        c.fire = this.seenT > S.react ? ultimateFire(p, t, d, dt) : p.charge > 0 || (!!w.windup && p.heldFor > 0);
+        // Throw beyond short weapon range. Firing first would spend the cooldown.
+        const throwRange = d > Math.max(8, w.range + 0.5) && d < 12;
+        if (this.seenT > S.react && throwRange && p.ink > BOMB.ink + S.refill && p.fireCD <= dt && this.R() < S.bombs * dt) {
+          c.fire = false;
+          c.bomb = true;
+          pitch = 0.15;
+        }
+      } else if (this.seenT > S.react) {
         if (w.kind === "charge") {
           // Charge, then let go once aimed and full (or the target is close).
           c.fire = !(p.charge >= 0.98 || (p.charge > 0.5 && d < 8));
@@ -205,14 +273,19 @@ export class BotBrain {
         else c.fire = d < w.range + 2;
         if (d > 7 && d < 14 && p.ink > 75 && this.R() < S.bombs * dt * 0.8) c.bomb = true;
       }
-      if (p.special >= w.special && d < 7) c.special = true;
+      if (p.special >= w.special && d < (ultimate ? SPECIAL.radius : 7)) c.special = true;
     } else if (this.mode === "refill") {
       const own = world.paint.ownerAt(p.pos.x, p.pos.z) === p.team + 1;
       c.swim = own;
-      if (!own && this.path.length === 0) c.fire = p.ink > 10;
+      if (!own && this.path.length === 0 && !ultimate) c.fire = p.ink > 10;
     } else {
       // Paint: ink the ground ahead as we go.
-      if (w.kind === "auto") c.fire = p.ink > 15;
+      if (ultimate && w.kind !== "roller") {
+        // Sweep across the route so consecutive shots cover fresh ground.
+        if (ml > 0.1) yaw += Math.sin(world.clock * 3 + p.id) * 0.85;
+        pitch = w.kind === "charge" ? -0.06 : -0.16;
+        c.fire = w.kind === "auto" || p.charge < 0.2;
+      } else if (w.kind === "auto") c.fire = p.ink > 15;
       else if (w.kind === "roller") c.fire = p.ink > 5;
       else {
         pitch = -0.18;
@@ -221,7 +294,7 @@ export class BotBrain {
     }
     // Swim to travel over our own ink when not shooting.
     const onOwn = world.paint.ownerAt(p.pos.x, p.pos.z) === p.team + 1;
-    if (!c.fire && onOwn && ml > 2) c.swim = true;
+    if (!c.fire && onOwn && ml > 2 && !(ultimate && p.charge > 0)) c.swim = true;
     else if (this.mode !== "refill") c.swim = false;
     if (c.fire) c.swim = false;
     // Hold the special a while at most.
@@ -229,6 +302,20 @@ export class BotBrain {
       this.fullFor += dt;
       if (this.fullFor > S.holdSpecial) c.special = true;
     } else this.fullFor = 0;
+    if (ultimate) {
+      if (c.special || c.bomb) c.swim = false;
+      for (const b of world.bombs) {
+        if (b.team === p.team || !b.landed) continue;
+        const dx = p.pos.x - b.pos.x;
+        const dz = p.pos.z - b.pos.z;
+        const d = Math.hypot(dx, dz);
+        if (d > BOMB.radius + MOVE.radius) continue;
+        mx = d > 0 ? dx / d : 1;
+        mz = d > 0 ? dz / d : 0;
+        c.jump = p.onGround && b.fuse < 0.45;
+        break;
+      }
+    }
     // Stuck: hop.
     const moved = Math.hypot(p.pos.x - this.lastX, p.pos.z - this.lastZ);
     this.lastX = p.pos.x;
@@ -254,23 +341,27 @@ export class BotBrain {
     const p = this.p;
     const a = world.arena;
     const S = BOT_SKILL[this.skill];
+    const ultimate = this.skill === "ultimate";
     // Fight whoever is closest and in sight (a sharp bot: the weakest one in reach).
     let best: Player | null = null;
     let bd = Infinity;
     for (const q of world.players.values()) {
-      if (q.team === p.team || q.dead) continue;
+      if (q.team === p.team || q.dead || (ultimate && q.shieldT > 0)) continue;
       const d = p.pos.distanceTo(q.pos);
       const range = p.w.range + 5;
       if (d > range || (q.submerged && d > S.sense)) continue;
       const f = a.raycast(p.pos.x, p.pos.y + 1.2, p.pos.z, q.pos.x, q.pos.y + 0.9, q.pos.z);
       if (f < 0.98) continue;
-      const score = S.focus ? d * 0.5 + q.hp * 0.12 : d;
+      let score = S.focus ? d * 0.5 + q.hp * 0.12 : d;
+      if (ultimate && d > p.w.range) score += 8;
       if (score < bd) {
         bd = score;
         best = q;
       }
     }
-    if (best) {
+    // Don't keep pulling an empty trigger in a duel. Rejoin quickly once we can fire again.
+    const needsInk = ultimate && (p.ink < Math.max(5, p.w.ink) || (this.mode === "refill" && p.ink < 45));
+    if (best && !needsInk) {
       if (this.target !== best) this.seenT = 0;
       this.target = best;
       this.mode = "fight";
@@ -278,12 +369,14 @@ export class BotBrain {
       return;
     }
     this.target = null;
-    if (p.ink < S.refill || (this.mode === "refill" && p.ink < 85)) {
+    if (needsInk || p.ink < S.refill || (this.mode === "refill" && p.ink < 85)) {
+      if (ultimate && this.mode !== "refill") this.path = [];
       this.mode = "refill";
-      if (world.paint.ownerAt(p.pos.x, p.pos.z) !== p.team + 1) this.goTo(this.find(world, 14, (o) => o === p.team + 1), nav);
-      else this.path = [];
+      if (world.paint.ownerAt(p.pos.x, p.pos.z) === p.team + 1) this.path = [];
+      else if (!ultimate || !this.path.length) this.goTo(this.find(world, 14, (o) => o === p.team + 1), nav);
       return;
     }
+    if (ultimate && this.mode === "refill") this.path = [];
     this.mode = "paint";
     if (this.path.length > 2) return;
     this.goTo(this.find(world, 26, (o) => o !== p.team + 1), nav);
@@ -307,7 +400,18 @@ export class BotBrain {
       if (!a.paintable[cj * a.w + ci]) continue;
       const o = world.paint.ownerAt(x, z);
       if (!want(o)) continue;
-      const s = -r * 0.3 + (o !== 0 ? 3 : 0) + z * forward * 0.08 + this.R() * 2;
+      let s = -r * 0.3 + (o !== 0 ? 3 : 0) + z * forward * 0.08 + this.R() * 2;
+      if (this.skill === "ultimate" && this.mode === "paint") {
+        // Prefer a patch worth repainting over an isolated gap in our own ink.
+        for (const [dx, dz] of PATCH_OFFSETS) {
+          if (!a.inside(x + dx, z + dz)) continue;
+          const owner = world.paint.ownerAt(x + dx, z + dz);
+          if (owner !== p.team + 1) s += owner ? 2 : 1;
+        }
+        for (const q of world.players.values()) {
+          if (q !== p && q.team === p.team && !q.dead && Math.hypot(q.pos.x - x, q.pos.z - z) < 6) s -= 4;
+        }
+      }
       if (s > bs) {
         bs = s;
         best = [x, z];

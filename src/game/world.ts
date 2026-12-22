@@ -9,7 +9,7 @@
  * machines hold the same turf.
  */
 import * as THREE from "three";
-import { BOMB, HP, INK, MATCH, MOVE, SPECIAL, type Team, WEAPONS, type WeaponDef, type WeaponId } from "../config";
+import { BEAM, BOMB, HP, INK, MATCH, MOVE, SHOT, SPECIAL, type Team, WEAPONS, type WeaponDef, type WeaponId } from "../config";
 import type { Arena } from "../world/map";
 import { PaintGrid } from "../world/paint";
 
@@ -334,7 +334,7 @@ export class World {
     }
     const w = p.w;
     const aim = aimDir(p.yaw, p.pitch, _v);
-    const muzzle = _w.set(p.pos.x + aim.x * 0.5, p.pos.y + 1.15, p.pos.z + aim.z * 0.5);
+    const muzzle = _w.set(p.pos.x + aim.x * SHOT.muzzleOffset, p.pos.y + SHOT.muzzleHeight, p.pos.z + aim.z * SHOT.muzzleOffset);
     if (c.fire) p.heldFor += dt;
     if (w.kind === "auto") {
       // A gatling spins up first: hold the trigger `windup` seconds (the crosshair ring shows it).
@@ -352,7 +352,7 @@ export class World {
         for (let k = 0; k < (w.pellets ?? 1); k++) {
           const s = this.nextSeed();
           const R = splitRng(s);
-          const d = aimDir(p.yaw + (R() - 0.5) * 2 * w.spread, p.pitch + (R() - 0.5) * w.spread + 0.035, new THREE.Vector3()).multiplyScalar(w.speed * (w.pellets ? 0.9 + R() * 0.2 : 1));
+          const d = aimDir(p.yaw + (R() - 0.5) * 2 * w.spread, p.pitch + (R() - 0.5) * w.spread + SHOT.lift, new THREE.Vector3()).multiplyScalar(w.speed * (w.pellets ? 0.9 + R() * 0.2 : 1));
           const e: GameEvent = { k: "shot", id: p.id, w: p.weapon, o: muzzle.toArray(), v: d.toArray(), s };
           this.spawnShot(p, p.weapon, muzzle, d, s, !this.authority);
           send(e);
@@ -376,7 +376,7 @@ export class World {
         const half = ((w.flingCount ?? 7) - 1) / 2;
         for (let k = -half; k <= half; k++) {
           const s = this.nextSeed();
-          const d = aimDir(p.yaw + k * 0.09, p.pitch + 0.16, new THREE.Vector3()).multiplyScalar(w.speed * (0.8 + Math.abs(k) * 0.02));
+          const d = aimDir(p.yaw + k * 0.09, p.pitch + SHOT.flingLift, new THREE.Vector3()).multiplyScalar(w.speed * (SHOT.flingSpeed + Math.abs(k) * 0.02));
           const e: GameEvent = { k: "shot", id: p.id, w: p.weapon, o: muzzle.toArray(), v: d.toArray(), s };
           this.spawnShot(p, p.weapon, muzzle, d, s, !this.authority);
           send(e);
@@ -386,11 +386,11 @@ export class World {
       if (c.fire && p.ink >= w.ink * 0.35) {
         p.firing = true;
         p.charge = Math.min(1, p.charge + dt / w.rate);
-      } else if (!c.fire && p.charge > 0.12) {
+      } else if (!c.fire && p.charge > BEAM.minCharge) {
         const full = p.charge >= 1;
         const cost = w.ink * (0.35 + 0.65 * p.charge);
         this.spend(p, Math.min(p.ink, cost));
-        const len = w.range * (0.45 + 0.55 * p.charge);
+        const len = w.range * BEAM.reach(p.charge);
         const end = muzzle.clone().addScaledVector(aim, len);
         const f = this.arena.raycast(muzzle.x, muzzle.y, muzzle.z, end.x, end.y, end.z);
         end.lerpVectors(muzzle, end, f);
@@ -476,7 +476,7 @@ export class World {
       last = low ? [x, z] : null;
     }
     this.emit({ k: "splat", x: b.x, z: b.z, r: full ? 1.4 : 0.9, t: p.team, s: this.nextSeed(), by: p.id });
-    const dmg = full ? p.w.damage : 40;
+    const dmg = full ? p.w.damage : BEAM.partialDamage;
     for (const q of this.players.values()) {
       if (q.team === p.team || q.dead) continue;
       if (segDist(a, b, _v.set(q.pos.x, q.pos.y + 0.8, q.pos.z)) < (q.submerged ? 0.35 : 0.6)) this.hurt(q, dmg, p.id);
@@ -527,7 +527,7 @@ export class World {
     // Shots.
     for (const s of this.shots) {
       if (s.dead) continue;
-      s.vel.y -= (s.travelled > s.range ? 30 : 7) * dt;
+      s.vel.y -= (s.travelled > s.range ? 30 : SHOT.gravity) * dt;
       const step = s.vel.length() * dt;
       s.travelled += step;
       const nx = s.pos.x + s.vel.x * dt;
