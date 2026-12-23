@@ -102,7 +102,7 @@ for (const weapon of ["blaster", "scatter", "gatling", "cannon", "roller", "brus
     const s0 = stripes[0];
     const s1 = stripes[stripes.length - 1];
     const speed = s0 && s1 !== s0 ? Math.hypot(s1.bx - s0.bx, s1.bz - s0.bz) / (s0.clock - s1.clock) : 0;
-    check(`${weapon}: rolls a ${weapon === "brush" ? "1" : "2"} m stripe`, width === (weapon === "brush" ? 1 : 2), `width ${width}, ${stripes.length} stripes`);
+    check(`${weapon}: rolls a ${weapon === "brush" ? "1.35" : "2"} m stripe`, width === (weapon === "brush" ? 1.35 : 2), `width ${width}, ${stripes.length} stripes`);
     if (weapon === "brush") check("brush: runs faster than walking while brushing", speed > 6.3, `${speed.toFixed(2)} m/s (walk is 5.6)`);
   }
   if (weapon === "longshot") check("longshot: still fires beams", (await mine(page, "beam")).length > 0);

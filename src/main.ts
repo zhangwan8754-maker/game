@@ -9,10 +9,12 @@ import "./style.css";
 import { Sfx } from "./audio";
 import { BOT_SKILL, type BotSkill, HP, MATCH, NET, PALETTES, type Team, WEAPONS, WEAPON_ORDER, type WeaponId } from "./config";
 import { botCounts, canFit, humanCount, matchRoster, type MatchSetup, type RosterEntry } from "./game/roster";
+import { CAPTURE_SECONDS, type PointState } from "./game/control";
 import { BotBrain, NavGrid } from "./game/bot";
 import { aimDir, type GameEvent, Player, World } from "./game/world";
 import { BROKER_PARAM, ClientSession, HostSession, type Msg, randomCode } from "./net/session";
 import { Actors } from "./render/actors";
+import { disposeGroup } from "./render/dispose";
 import { escapeHtml, Hud } from "./ui/hud";
 import { applyLayout, layout } from "./ui/layout";
 import { goFullscreen, isTouchDevice, TouchControls } from "./ui/touch";
@@ -183,7 +185,7 @@ let host: HostSession | null = null;
 let client: ClientSession | null = null;
 let myId = 0;
 let roster: RosterEntry[] = [];
-let setup: MatchSetup = { map: 0, palette: 0, seconds: MATCH.seconds, skill: "fresh", teamSize: 2, bots: null };
+let setup: MatchSetup = { mode: "turf", map: 0, palette: 0, seconds: MATCH.seconds, skill: "fresh", teamSize: 2, bots: null };
 let lobbyCode = "";
 let lobbyStatus = "";
 const peerToId = new Map<string, number>();
@@ -198,10 +200,25 @@ let camYaw = 0;
 let camPitch = -0.12;
 const camPos = new THREE.Vector3(0, 20, 30);
 
+function releaseMatchView(): void {
+  if (arenaView) {
+    arenaView.uniforms.paintMap.value.dispose();
+    arenaView.sun.dispose();
+    disposeGroup(arenaView.group);
+    arenaView = null;
+  }
+  if (actors) {
+    disposeGroup(actors.group);
+    actors = null;
+  }
+  prevPos.clear();
+  brains.clear();
+  nav = null;
+}
+
 function buildWorld(s: MatchSetup, entries: RosterEntry[], authority: boolean): void {
   if (backdrop) scene.remove(backdrop.group);
-  if (arenaView) scene.remove(arenaView.group);
-  if (actors) scene.remove(actors.group);
+  releaseMatchView();
   const arena = new Arena(MAPS[s.map]);
   world = new World(arena, authority);
   world.localId = myId;
@@ -214,7 +231,6 @@ function buildWorld(s: MatchSetup, entries: RosterEntry[], authority: boolean): 
   hud.setColors(colors);
   document.documentElement.style.setProperty("--a", "#" + colors[0].toString(16).padStart(6, "0"));
   document.documentElement.style.setProperty("--b", "#" + colors[1].toString(16).padStart(6, "0"));
-  brains.clear();
   nav = authority ? new NavGrid(arena) : null;
   for (const e of entries) {
     const p = new Player(e.id, e.name, e.team, e.weapon, e.bot, e.slot);
@@ -222,7 +238,7 @@ function buildWorld(s: MatchSetup, entries: RosterEntry[], authority: boolean): 
     world.add(p);
     if (e.bot && authority) brains.set(e.id, new BotBrain(p, s.skill, e.id * 31 + s.map));
   }
-  world.reset(s.seconds);
+  world.reset(s.seconds, s.mode);
   world.state = "countdown";
   world.clock = MATCH.countdown;
   hud.roster(world);
@@ -359,6 +375,7 @@ function hostSnapshot(dt: number): void {
   if (snapAcc < 1 / NET.snapHz) return;
   snapAcc = 0;
   const r2 = (v: number) => Math.round(v * 100) / 100;
+  const point = world.point?.snapshot();
   const P = [...world.players.values()].map((p) => [
     p.id,
     r2(p.pos.x),
@@ -377,8 +394,9 @@ function hostSnapshot(dt: number): void {
     r2(p.vel.z),
     Math.round(p.ink),
     r2(p.shieldT),
+    ...(point ? [p.pointTenths] : []),
   ]);
-  host.broadcast({ t: "snap", st: world.state, c: r2(world.clock), P, E: world.out.splice(0) });
+  host.broadcast({ t: "snap", point, st: world.state, c: r2(world.clock), P, E: world.out.splice(0) });
 }
 
 // ------------------------------------------------------------------ client
@@ -404,6 +422,7 @@ function clientMsg(m: Msg): void {
   } else if (m.t === "snap" && world) {
     const st = m.st as World["state"];
     world.clock = m.c as number;
+    if (world.point && m.point) Object.assign(world.point, m.point as PointState);
     for (const e of m.E as GameEvent[]) onEvent(e, true);
     for (const a of m.P as number[][]) {
       const p = world.players.get(a[0]);
@@ -416,6 +435,7 @@ function clientMsg(m: Msg): void {
       p.deaths = a[11];
       p.respawnT = a[12];
       p.shieldT = a[16];
+      if (world.point) p.pointSeconds = a[17] / 10;
       const dead = !!(a[6] & 4);
       if (mine) {
         if (dead && !p.dead) p.dead = true;
@@ -618,7 +638,7 @@ let last = performance.now();
 let tAll = 0;
 
 function fixedStep(dt: number): void {
-  if (!world) return;
+  if (!world || world.state === "results") return;
   const w = world;
   for (const p of w.players.values()) (prevPos.get(p.id) ?? prevPos.set(p.id, p.pos.clone()).get(p.id)!).copy(p.pos);
   const m = me();
@@ -630,14 +650,6 @@ function fixedStep(dt: number): void {
       if (w.clock <= 0) {
         w.state = "play";
         w.clock = w.seconds;
-      }
-    } else if (w.state === "play") {
-      w.clock -= dt;
-      if (w.clock <= 0) {
-        w.clock = 0;
-        w.state = "results";
-        hostSnapshot(1);
-        showResults();
       }
     }
     for (const [id, b] of brains) {
@@ -656,6 +668,17 @@ function fixedStep(dt: number): void {
       w.weapons(p, dt, (e) => w.emit(e));
     }
     w.step(dt);
+    // Send the final tick (including captures) before either side renders the results.
+    if (w.state === "play") {
+      w.clock -= dt;
+      if (w.clock < 1e-8) {
+        w.clock = 0;
+        w.state = "results";
+        hostSnapshot(1);
+        showResults();
+        return;
+      }
+    }
     hostSnapshot(dt);
     // Offline nobody collects the outgoing events: drop them (they were applied already).
     if (!host) w.out.length = 0;
@@ -699,7 +722,7 @@ function frame(now: number): void {
     updateCamera(dt, m, mpos);
     drawEvents();
     world.paint.flush();
-    arenaView.update(tAll);
+    arenaView.update(tAll, world.point, camera);
     actors.update(dt, world, m?.team ?? 0, camPos, tAll, (p) => ({ pos: renderPos(p), yaw: interpYaw(p) }));
     hud.update(dt, world, m, world.state === "play" && world.clock < 60);
     if (m && touch.visible) {
@@ -781,7 +804,7 @@ function onKey(code: string): void {
 function title(): void {
   show(
     "title",
-    `<div><div class="logo"><span>INK</span><span>RUSH</span><small>2v2 · 3v3 涂地对战</small></div>
+    `<div><div class="logo"><span>INK</span><span>RUSH</span><small>涂地对战 · 据点争夺</small></div>
      <div class="press">${touchMode ? "点击屏幕开始" : "按任意键开始"}</div></div>`,
     true,
   );
@@ -887,7 +910,13 @@ function lineup(editable: boolean): string {
   const canShrink = canFit(roster, 2);
   const mode = (size: 2 | 3) =>
     `<button data-v="${size}" class="${setup.teamSize === size ? "sel" : "alt"}" ${!editable || (size === 2 && !canShrink) ? "disabled" : ""}>${size}v${size}</button>`;
+  const control = setup.mode === "control";
   return `<div class="lineup">
+    <div class="row rules" data-group="mode">
+      <button class="${control ? "alt" : "sel"}" data-v="turf" ${editable ? "" : "disabled"}>涂地对战</button>
+      <button class="${control ? "sel" : "alt"}" data-v="control" ${editable ? "" : "disabled"}>据点争夺</button>
+    </div>
+    <p class="small">${control ? `独占中央圈 ${CAPTURE_SECONDS} 秒后，每秒得 1 分。双方在圈内或无人守点时暂停得分。潜伏和无敌不计入。` : "时间到时，涂地面积更大的队伍获胜。"}</p>
     <div class="row">
       <div class="row" data-group="teamSize">${mode(2)}${mode(3)}</div>
       ${editable ? `<div class="row fill-controls"><button id="fill" class="${setup.bots ? "alt" : "sel"}">自动补满</button><button id="clear" class="${setup.bots && !counts[0] && !counts[1] ? "sel" : "alt"}">清空人机</button></div>`
@@ -937,7 +966,8 @@ function bindSetup(after: () => void): void {
       b.onclick = () => {
         const k = g.dataset.group!;
         const v = b.dataset.v!;
-        if (k === "teamSize") {
+        if (k === "mode") setup.mode = v === "control" ? "control" : "turf";
+        else if (k === "teamSize") {
           if (!canFit(roster, +v)) return;
           setup.teamSize = v === "3" ? 3 : 2;
           if (setup.bots) setup.bots = botCounts(roster, setup);
@@ -1081,7 +1111,7 @@ function renderLobby(): void {
   );
   on("#leave", leaveOnline);
   on("#link", () => void copyText(link).then((ok) => ((lobbyStatus = ok ? "链接已复制，发给朋友吧" : "复制失败，长按链接手动复制"), renderLobby())));
-  on("#share", () => void navigator.share?.({ title: "INK RUSH 涂地对战", text: `来打一局涂地！房间码 ${lobbyCode}`, url: link }).catch(() => undefined));
+  on("#share", () => void navigator.share?.({ title: "INK RUSH", text: `来打一局${setup.mode === "control" ? "据点争夺" : "涂地对战"}！房间码 ${lobbyCode}`, url: link }).catch(() => undefined));
   on("#swap", () => {
     if (isHost) {
       const r = roster.find((e) => e.id === myId)!;
@@ -1173,7 +1203,9 @@ function help(): void {
   show(
     "help",
     `<div class="card"><h1>怎么玩</h1>
-    <p>选择 2v2 或 3v3，空位可以留空或添加机器人。时间到时，地面涂得多的一队获胜。被击倒后回基地复活，前 ${HP.spawnShield} 秒无敌，脚下敌墨也不会造成伤害。</p>
+    <p>选择 2v2 或 3v3，空位可以留空或添加机器人。涂地对战按终局面积判胜。</p>
+    <p><b>据点争夺</b> · 进入小地图中央的圆圈，独占 ${CAPTURE_SECONDS} 秒夺旗，此后留在圈内每秒得 1 分。多人不加速，双方在场时暂停占领和得分。无人时保留已占据点，未完成进度清零。潜入己方墨水和复活无敌期间都不算占点。时间到时分高者胜，同分平局。</p>
+    <p>被击倒后回基地复活，前 ${HP.spawnShield} 秒无敌，脚下敌墨也不会造成伤害。</p>
     <div class="keys-list">${controls}</div>
     <p>踩在敌方的墨上会变慢、掉血。涂地会攒大招能量。墨水用完了就潜进自己的颜色里补。</p>
     <div class="row"><button id="back">返回</button></div></div>`,
@@ -1194,26 +1226,29 @@ function showResults(): void {
   document.body.classList.remove("playing");
   document.exitPointerLock?.();
   resultsT = 0;
-  const [a, b] = world.paint.coverage();
+  const control = !!world.point;
+  const { scores: [a, b], winner } = world.result();
   const m = me();
   const myTeam = m?.team ?? 0;
-  const win: Team = a >= b ? 0 : 1;
-  const tie = Math.abs(a - b) < 0.0005;
+  const win = winner ?? 0;
+  const tie = winner === null;
+  const format = (value: number) => control ? value + " 分" : (value * 100).toFixed(1) + "%";
   const verdict = tie ? "平局！" : win === myTeam ? "胜利！" : "失败…";
   const rows = [...world.players.values()]
-    .sort((x, y) => x.team - y.team || y.turf - x.turf)
-    .map((p) => `<tr class="t${p.team} ${p.id === myId ? "me" : ""}"><td>${escapeHtml(p.name)}${p.bot ? " <span class='small'>机器人</span>" : ""}</td><td>${WEAPONS[p.weapon].name}</td><td>${Math.round(p.turf)}</td><td>${p.kills}</td><td>${p.deaths}</td></tr>`)
+    .sort((x, y) => x.team - y.team || (control ? y.pointTenths - x.pointTenths : y.turf - x.turf))
+    .map((p) => `<tr class="t${p.team} ${p.id === myId ? "me" : ""}"><td>${escapeHtml(p.name)}${p.bot ? " <span class='small'>机器人</span>" : ""}</td><td>${WEAPONS[p.weapon].name}</td><td>${Math.round(p.turf)}</td>${control ? `<td>${(p.pointTenths / 10).toFixed(1)}</td>` : ""}<td>${p.kills}</td><td>${p.deaths}</td></tr>`)
     .join("");
   hudShow(false);
   show(
     "results",
     `<div class="card wide"><div class="verdict" style="color:${tie ? "#444" : `var(--${win === 0 ? "a" : "b"})`}">${verdict}</div>
-      <div class="result-bar"><div class="a" id="ra">${(a * 100).toFixed(1)}%</div><div class="b" id="rb">${(b * 100).toFixed(1)}%</div></div>
-      <table class="stats"><tr><th>玩家</th><th>武器</th><th>涂地</th><th>击倒</th><th>被击倒</th></tr>${rows}</table>
+      ${control ? '<div class="result-mode">据点争夺 · 最终积分</div>' : ""}
+      <div class="result-bar"><div class="a" id="ra">${format(a)}</div><div class="b" id="rb">${format(b)}</div></div>
+      <table class="stats"><tr><th>玩家</th><th>武器</th><th>涂地</th>${control ? "<th>在点秒数</th>" : ""}<th>击倒</th><th>被击倒</th></tr>${rows}</table>
       <div class="row actions"><button class="go" id="again">${role === "offline" ? "再来一局" : "回到房间"}</button><button class="alt" id="menu">主菜单</button></div></div>`,
   );
-  const tot = a + b || 1;
-  requestAnimationFrame(() => {
+  const tot = a + b;
+  if (tot > 0) requestAnimationFrame(() => {
     ($("#ra") as HTMLElement).style.flexBasis = `${(a / tot) * 100}%`;
     ($("#rb") as HTMLElement).style.flexBasis = `${(b / tot) * 100}%`;
   });
@@ -1247,14 +1282,16 @@ function showBackdrop(): void {
     for (let k = 0; k < 90; k++) w.paint.splat((((k * 7919) % 97) / 97 - 0.5) * 44, (((k * 104729) % 89) / 89 - 0.5) * 80, 1 + (k % 4), (k % 2) as Team, k + 1);
     w.paint.flush();
   }
-  if (arenaView) scene.remove(arenaView.group);
-  if (actors) scene.remove(actors.group);
+  releaseMatchView();
   backdrop.applyTo(scene);
 }
 showBackdrop();
 applyQuality();
 
 window.__ink = {
+  get renderMemory() {
+    return { ...renderer.info.memory };
+  },
   get world() {
     return world;
   },

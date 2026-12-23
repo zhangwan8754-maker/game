@@ -46,12 +46,13 @@ function duel(weapon, distance) {
 }
 {
   const { p, t, world, tick } = duel("longshot", 12);
-  // Reverse and jump during a close-range exchange.
-  for (let i = 0; i < 32; i++) {
+  // Three short shots now include two recovery intervals, still faster than a full charge.
+  for (let i = 0; i < 54; i++) {
     t.c.mx = i < 15 ? 1 : -1;
     t.c.jump = i === 6;
     world.move(t, dt);
     tick();
+    if (i === 31) assert.equal(t.dead, false, "short beams must respect recovery");
   }
   assert.equal(p.kills, 1, "quick beams beat a full charge in a close duel");
 }

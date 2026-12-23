@@ -1,5 +1,6 @@
 // One source of truth for the lobby preview, offline practice and host match creation.
 import { type BotSkill, type Team, type WeaponId, WEAPON_ORDER } from "../config";
+import type { MatchMode } from "./control";
 
 export interface RosterEntry {
   id: number;
@@ -12,6 +13,7 @@ export interface RosterEntry {
 }
 
 export interface MatchSetup {
+  mode: MatchMode;
   map: number;
   palette: number;
   seconds: number;

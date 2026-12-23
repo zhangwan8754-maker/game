@@ -5,6 +5,7 @@
  */
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { POINT_RADIUS, type PointState } from "../game/control";
 import type { PaintGrid } from "./paint";
 import type { Arena, Solid } from "./map";
 import { solidTop } from "./map";
@@ -16,6 +17,8 @@ export interface PaintUniforms {
   colorA: { value: THREE.Color };
   colorB: { value: THREE.Color };
   time: { value: number };
+  zoneRadius: { value: number };
+  zoneColor: { value: THREE.Color };
 }
 
 const NOISE = /* glsl */ `
@@ -46,6 +49,9 @@ uniform vec2 paintSize;
 uniform vec3 colorA;
 uniform vec3 colorB;
 uniform float time;
+uniform float zoneRadius;
+uniform vec3 zoneColor;
+float zoneGlow = 0.;
 float inkWet = 0.0;
 ${NOISE}`,
       )
@@ -68,13 +74,23 @@ ${NOISE}`,
     float w = max(a, b);
     diffuseColor.rgb = mix(diffuseColor.rgb, inkCol * shade, w);
     inkWet = w;
+    // Paint the perimeter on the actual upward-facing surfaces, including stairs and ramps.
+    if (zoneRadius > 0.0) {
+      float r = length(vPW.xz);
+      float line = abs(r - zoneRadius);
+      float rim = 1.0 - smoothstep(0.09, 0.15, line);
+      float dash = step(0.33, sin(atan(vPW.z, vPW.x) * 32.0 + 0.65 * time));
+      zoneGlow = rim + dash * (1.0 - smoothstep(0.04, 0.09, abs(r - zoneRadius + 0.38)));
+      diffuseColor.rgb *= 0.3 + 0.7 * smoothstep(0.16, 0.26, line);
+      diffuseColor.rgb = mix(diffuseColor.rgb, zoneColor, zoneGlow);
+    }
   }
 }`,
       )
       .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.18, inkWet);")
       .replace(
         "#include <emissivemap_fragment>",
-        "#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * inkWet * 0.12;",
+        "#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * inkWet * 0.12 + zoneColor * zoneGlow * 0.8;",
       );
   };
   mat.customProgramCacheKey = () => "paint" + (tiles ? "T" : "");
@@ -157,6 +173,7 @@ export class ArenaView {
   readonly uniforms: PaintUniforms;
   readonly sun: THREE.DirectionalLight;
   private readonly water: THREE.Mesh;
+  private flag?: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
 
   constructor(
     readonly arena: Arena,
@@ -171,6 +188,8 @@ export class ArenaView {
       colorA: { value: new THREE.Color(colors[0]) },
       colorB: { value: new THREE.Color(colors[1]) },
       time: { value: 0 },
+      zoneRadius: { value: 0 },
+      zoneColor: { value: new THREE.Color(0xffffff) },
     };
     const dusk = def.time === "dusk";
 
@@ -314,7 +333,24 @@ export class ArenaView {
     this.uniforms.colorB.value.set(c[1]);
   }
 
-  update(t: number): void {
+  update(t: number, point: PointState | null = null, camera?: THREE.Camera): void {
+    this.uniforms.zoneRadius.value = point ? POINT_RADIUS : 0;
+    if (point) {
+      if (!this.flag) {
+        this.flag = new THREE.Mesh(new THREE.RingGeometry(0.38, 0.55, 4),
+          new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, transparent: true, opacity: 0.88, depthWrite: false }));
+        this.group.add(this.flag);
+      }
+      const team = point.taking ?? point.owner;
+      const color = this.uniforms.zoneColor.value;
+      if (point.contested) color.set(0xffdb67);
+      else if (team === null) color.set(0xffffff);
+      else color.copy(team === 0 ? this.uniforms.colorA.value : this.uniforms.colorB.value);
+      this.flag.material.color.copy(color);
+      this.flag.position.y = this.arena.height(0, 0) + 3.35 + Math.sin(t * 2.8) * 0.12;
+      if (camera) this.flag.quaternion.copy(camera.quaternion);
+      this.flag.visible = true;
+    } else if (this.flag) this.flag.visible = false;
     this.uniforms.time.value = t;
     this.water.position.y = -1.6 + Math.sin(t * 0.6) * 0.05;
   }

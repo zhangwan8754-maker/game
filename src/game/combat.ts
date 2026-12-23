@@ -1,11 +1,11 @@
 /** Close combat for the top difficulty. Only produces normal player controls. */
-import { BEAM, MOVE, SHOT, SPECIAL, type WeaponId } from "../config";
+import { BEAM, MOVE, SHOT, SPECIAL, WEAPONS, type WeaponId } from "../config";
 import type { Arena } from "../world/map";
 import { moveSpeed, type Player, type World } from "./world";
 
 // Beyond the listed range blobs drop faster, but can still hit. Cannon rounds burst instead.
 export const ENGAGE: Record<WeaponId, number> = {
-  blaster: 22, ricochet: 23, gatling: 25, scatter: 16, cannon: 14, roller: 19, brush: 19, longshot: 31,
+  blaster: 22, ricochet: 23, gatling: 25, scatter: 16, cannon: 14, roller: 19, brush: 19, longshot: WEAPONS.longshot.range,
 };
 
 /** Remember reversals instead of extrapolating a strafing player straight through every turn. */
@@ -86,7 +86,7 @@ export function holdTrigger(p: Player, t: Player, d: number, dt: number): boolea
     const distance = p.pos.distanceTo(t.pos);
     const taps = Math.ceil(t.hp / BEAM.partialDamage);
     const cost = w.ink * (0.35 + 0.65 * p.charge);
-    const quick = (taps - 1) * (p.charge * w.rate + dt) < (1 - p.charge) * w.rate;
+    const quick = (taps - 1) * (p.charge * w.rate + BEAM.recovery + dt) < (1 - p.charge) * w.rate;
     return !(p.charge > BEAM.minCharge && distance <= w.range * BEAM.reach(p.charge) && quick && p.ink >= cost * taps);
   }
   if (w.kind === "roller") {

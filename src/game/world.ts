@@ -10,6 +10,7 @@
  */
 import * as THREE from "three";
 import { BEAM, BOMB, HP, INK, MATCH, MOVE, SHOT, SPECIAL, type Team, WEAPONS, type WeaponDef, type WeaponId } from "../config";
+import { ControlPoint, type MatchMode } from "./control";
 import type { Arena } from "../world/map";
 import { PaintGrid } from "../world/paint";
 
@@ -54,6 +55,12 @@ export class Player {
   /** Tap (fling) vs hold (roll) for the roller. */
   heldFor = 0;
   turf = 0;
+  pointSeconds = 0;
+  // Snapshots and the final table use the same precision and ranking.
+  get pointTenths(): number {
+    return Math.floor(this.pointSeconds * 10 + 1e-9);
+  }
+
   kills = 0;
   deaths = 0;
   /** Latest controls (a bot's brain or the local player's input). */
@@ -89,7 +96,7 @@ export class Player {
 export function moveSpeed(p: Player, enemy: boolean): number {
   let speed = MOVE.walk;
   if (p.swim) speed = p.submerged ? MOVE.swim : enemy ? MOVE.enemyInkWalk * 0.8 : MOVE.swimAir;
-  else if (enemy) speed = MOVE.enemyInkWalk;
+  else if (enemy) speed = p.rolling ? MOVE.walk * 0.72 : MOVE.enemyInkWalk;
   if (p.firing && !p.swim) speed *= p.w.walkWhileFiring;
   if (p.w.kind === "charge" && p.charge > 0) speed *= 0.5;
   if (p.specialT >= 0) speed *= 0.3;
@@ -111,6 +118,13 @@ export interface Shot {
   ghost: boolean;
   dead: boolean;
   weapon: WeaponId;
+}
+
+export function impactDamage(s: Shot): number {
+  const far = WEAPONS[s.weapon].farDamage;
+  if (far === undefined || s.travelled <= s.range) return s.damage;
+  const blend = Math.min(1, 2 * (s.travelled / s.range - 1));
+  return Math.round(s.damage * (1 - blend * (1 - far)));
 }
 
 export interface Bomb {
@@ -152,6 +166,7 @@ export class World {
   /** Events to draw (sound, particles) this frame, on every machine. */
   readonly fx: GameEvent[] = [];
   state: MatchState = "lobby";
+  point: ControlPoint | null = null;
   /** Seconds left in the match (or in the countdown). */
   clock: number = MATCH.seconds;
   seconds: number = MATCH.seconds;
@@ -199,16 +214,24 @@ export class World {
   }
 
   /** A fresh match: clean turf, everyone home, scores zeroed. */
-  reset(seconds: number): void {
+  reset(seconds: number, mode: MatchMode = "turf"): void {
+    this.point = mode === "control" ? new ControlPoint() : null;
     this.paint.clear();
     this.shots.length = 0;
     this.bombs.length = 0;
     this.seconds = seconds;
     for (const p of this.players.values()) {
       this.place(p);
-      p.turf = p.kills = p.deaths = 0;
+      p.pointSeconds = p.turf = p.kills = p.deaths = 0;
       p.special = 0;
     }
+  }
+
+  /** Control points are whole seconds. Turf retains its existing near-tie tolerance. */
+  result(): { scores: [number, number]; winner: Team | null } {
+    const scores = this.point?.scores ?? this.paint.coverage();
+    const delta = scores[0] - scores[1];
+    return { scores, winner: Math.abs(delta) < 0.0005 ? null : delta > 0 ? 0 : 1 };
   }
 
   // ------------------------------------------------------------------ events
@@ -396,10 +419,11 @@ export class World {
         }
       }
     } else if (w.kind === "charge") {
-      if (c.fire && p.ink >= w.ink * 0.35) {
+      if (c.fire && p.fireCD <= 0 && p.ink >= w.ink * 0.35) {
         p.firing = true;
         p.charge = Math.min(1, p.charge + dt / w.rate);
       } else if (!c.fire && p.charge > BEAM.minCharge) {
+        p.fireCD = BEAM.recovery;
         const full = p.charge >= 1;
         const cost = w.ink * (0.35 + 0.65 * p.charge);
         this.spend(p, Math.min(p.ink, cost));
@@ -531,8 +555,10 @@ export class World {
     for (const q of this.players.values()) {
       if (q.team === team || q.dead) continue;
       const d = Math.hypot(q.pos.x - x, q.pos.y + 0.8 - y, q.pos.z - z);
+      // The same solid cover that stops bullets should protect a defender from blast damage.
+      if (d >= r || this.arena.raycast(x, y, z, q.pos.x, q.pos.y + 0.8, q.pos.z) < 0.98) continue;
       if (d < r * 0.5) this.hurt(q, near, by);
-      else if (d < r) this.hurt(q, far, by);
+      else this.hurt(q, far, by);
     }
   }
 
@@ -570,8 +596,8 @@ export class World {
         for (const q of this.players.values()) {
           if (q.team === s.team || q.dead) continue;
           const d = segDist(s.pos, _w.set(nx, ny, nz), _v.set(q.pos.x, q.pos.y + (q.submerged ? 0.2 : 0.8), q.pos.z));
-          if (d < (q.submerged ? 0.45 : 0.62)) {
-            this.hurt(q, s.damage, s.owner);
+          if (d < (q.submerged ? 0.45 : 0.62) + (blast?.extraHitRadius ?? 0)) {
+            this.hurt(q, impactDamage(s), s.owner);
             if (blast) this.explode(nx, ny, nz, blast.radius, s.team, s.owner, blast.near, blast.far);
             else this.emit({ k: "splat", x: nx, z: nz, r: s.splat * 0.6, t: s.team, s: s.seed, by: s.owner });
             s.dead = true;
@@ -692,6 +718,8 @@ export class World {
         }
       }
     }
+    // Resolve after damage and respawns. A splatted player cannot score on this tick.
+    if (this.state === "play") this.point?.step(this.players.values(), dt);
   }
 }
 
