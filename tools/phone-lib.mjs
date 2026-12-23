@@ -62,7 +62,8 @@ export class Fingers {
 /** Centre of an element on the page. */
 export async function centre(page, sel) {
   const el = page.locator(sel).first();
-  await el.scrollIntoViewIfNeeded();
+  // A control can be inside the viewport but covered by the sticky start bar.
+  await el.evaluate((node) => node.scrollIntoView({ block: "center", inline: "nearest" }));
   const b = await el.boundingBox();
   if (!b) throw new Error(`no ${sel}`);
   return [b.x + b.width / 2, b.y + b.height / 2];

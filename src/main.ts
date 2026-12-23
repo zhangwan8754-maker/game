@@ -1,5 +1,5 @@
 /**
- * INK RUSH (2 v 2, phone edition): screens, input, camera, the fixed-step loop, and the glue
+ * INK RUSH (2v2 / 3v3, phone edition): screens, input, camera, the fixed-step loop, and the glue
  * between the World and the network. Offline (vs bots) is simply a host with no guests: one
  * code path. On a touch screen the on-screen controls (ui/touch.ts) stand in for the keyboard
  * and mouse.
@@ -7,7 +7,8 @@
 import * as THREE from "three";
 import "./style.css";
 import { Sfx } from "./audio";
-import { BOT_SKILL, type BotSkill, MATCH, NET, PALETTES, TEAM_SIZE, type Team, WEAPONS, WEAPON_ORDER, type WeaponId } from "./config";
+import { BOT_SKILL, type BotSkill, HP, MATCH, NET, PALETTES, type Team, WEAPONS, WEAPON_ORDER, type WeaponId } from "./config";
+import { botCounts, canFit, humanCount, matchRoster, type MatchSetup, type RosterEntry } from "./game/roster";
 import { BotBrain, NavGrid } from "./game/bot";
 import { aimDir, type GameEvent, Player, World } from "./game/world";
 import { BROKER_PARAM, ClientSession, HostSession, type Msg, randomCode } from "./net/session";
@@ -172,22 +173,6 @@ document.addEventListener("dblclick", (e) => e.preventDefault());
 // ------------------------------------------------------------------ match state
 
 type Role = "offline" | "host" | "client";
-interface RosterEntry {
-  id: number;
-  name: string;
-  team: Team;
-  weapon: WeaponId;
-  bot: boolean;
-  slot: number;
-  peer?: string;
-}
-interface MatchSetup {
-  map: number;
-  palette: number;
-  seconds: number;
-  skill: BotSkill;
-}
-
 let role: Role = "offline";
 let world: World | null = null;
 let arenaView: ArenaView | null = null;
@@ -198,7 +183,7 @@ let host: HostSession | null = null;
 let client: ClientSession | null = null;
 let myId = 0;
 let roster: RosterEntry[] = [];
-let setup: MatchSetup = { map: 0, palette: 0, seconds: MATCH.seconds, skill: "fresh" };
+let setup: MatchSetup = { map: 0, palette: 0, seconds: MATCH.seconds, skill: "fresh", teamSize: 2, bots: null };
 let lobbyCode = "";
 let lobbyStatus = "";
 const peerToId = new Map<string, number>();
@@ -251,33 +236,17 @@ function buildWorld(s: MatchSetup, entries: RosterEntry[], authority: boolean): 
   countdownShown = -1;
 }
 
-/** Host / offline: fill the empty slots with bots, two a side. */
 let botRound = 0;
-function fillBots(humans: RosterEntry[]): RosterEntry[] {
-  botRound++;
-  const out = humans.map((h) => ({ ...h }));
-  let nextId = 100;
-  const names = ["Pip", "Squish", "Dot", "Nib", "Glop", "Wisp", "Fizz", "Ripple", "Mop", "Blip", "Goo", "Swash"];
-  let n = 0;
-  for (const t of [0, 1] as Team[]) {
-    const have = out.filter((e) => e.team === t);
-    have.forEach((e, i) => (e.slot = i));
-    for (let k = have.length; k < TEAM_SIZE; k++) {
-      // Pair a sniper with mobile covering fire. Keep the usual rotation for human teammates.
-      const wpn = setup.skill === "ultimate" && have.length === 0
-        ? (k === 0 ? "longshot" : "blaster")
-        : WEAPON_ORDER[(k * 3 + t * 5 + n + botRound * 2) % WEAPON_ORDER.length];
-      out.push({ id: nextId++, name: names[(n++ * 5 + setup.map * 3 + t) % names.length], team: t, weapon: wpn, bot: true, slot: k });
-    }
-  }
-  return out;
+
+function localRoster(): RosterEntry[] {
+  return [{ id: 0, name: settings.name, team: 0, weapon: settings.weapon, bot: false, slot: 0 }];
 }
 
 // ------------------------------------------------------------------ host
 
 function startHostMatch(): void {
-  const humans = roster.filter((r) => !r.bot);
-  const full = fillBots(humans);
+  if (role === "client" || inMatch() || !canFit(roster, setup.teamSize)) return;
+  const full = matchRoster(roster, setup, ++botRound);
   setup.palette = Math.floor(Math.random() * PALETTES.length);
   buildWorld(setup, full, true);
   host?.closeDoor();
@@ -288,13 +257,18 @@ function startHostMatch(): void {
 function hostMsg(peer: string, m: Msg): void {
   if (m.t === "ping") return host?.send(peer, { t: "pong", at: m.at });
   if (m.t === "hello") {
+    if (peerToId.has(peer)) return;
+    if (!host?.open || roster.length >= setup.teamSize * 2) {
+      host?.send(peer, { t: "busy" });
+      return;
+    }
     if (m.v !== BUILD_ID) {
       host?.send(peer, { t: "refuse", why: "游戏版本不一致：双方都刷新一下页面再试" });
       return;
     }
-    const id = Math.max(0, ...roster.map((r) => r.id).filter((i) => i < 100)) + 1;
-    const counts = [0, 1].map((t) => roster.filter((r) => r.team === t && !r.bot).length);
-    const team: Team = counts[0] <= counts[1] ? 0 : 1;
+    let id = 1;
+    while (roster.some((e) => e.id === id)) id++;
+    const team: Team = humanCount(roster, 0) <= humanCount(roster, 1) ? 0 : 1;
     roster.push({ id, name: String(m.name ?? "玩家").slice(0, 16), team, weapon: (m.weapon as WeaponId) in WEAPONS ? (m.weapon as WeaponId) : "blaster", bot: false, slot: 0, peer });
     peerToId.set(peer, id);
     host?.send(peer, { t: "welcome", id });
@@ -310,12 +284,12 @@ function hostMsg(peer: string, m: Msg): void {
     lobbyChanged();
   } else if (m.t === "swap" && r && !inMatch()) {
     const other = (1 - r.team) as Team;
-    if (roster.filter((e) => e.team === other && !e.bot).length < TEAM_SIZE) r.team = other;
+    if (humanCount(roster, other) < setup.teamSize) r.team = other;
     lobbyChanged();
   } else if (world && inMatch()) {
     const p = world.players.get(id);
     if (!p) return;
-    if (m.t === "me") {
+    if (m.t === "me" && !p.dead) {
       const a = m.p as number[];
       p.from.copy(interpPos(p));
       p.fromYaw = p.yaw;
@@ -356,19 +330,26 @@ function hostLeave(peer: string): void {
   if (id === undefined) return;
   roster = roster.filter((r) => r.id !== id);
   if (world && inMatch()) {
-    // A bot takes over their spot for the rest of the match.
-    const p = world.players.get(id);
-    if (p) {
-      const bot = new Player(p.id, p.name + "（机器人）", p.team, p.weapon, true, p.slot);
-      bot.pos.copy(p.pos);
-      bot.turf = p.turf;
-      bot.kills = p.kills;
-      world.players.set(id, bot);
-      brains.set(id, new BotBrain(bot, setup.skill, id));
-      hud.feedLine(`${escapeHtml(p.name)} 离开了 · 机器人接替`);
-    }
+    const replace = setup.bots === null;
+    releaseSeat(id, replace);
+    host?.broadcast({ t: "leaveSeat", id, replace });
   }
   lobbyChanged();
+}
+
+function releaseSeat(id: number, replace: boolean): void {
+  const p = world?.players.get(id);
+  if (!p || !world) return;
+  hud.feedLine(`${escapeHtml(p.name)} 离开了${replace ? " · 机器人接替" : ""}`);
+  if (replace) {
+    // Keep the same health, respawn timer and stats if a bot takes over.
+    p.bot = true;
+    p.remote = false;
+    if (world.authority) brains.set(id, new BotBrain(p, setup.skill, id));
+  } else {
+    world.players.delete(id);
+    hud.roster(world);
+  }
 }
 
 let snapAcc = 0;
@@ -395,6 +376,7 @@ function hostSnapshot(dt: number): void {
     r2(p.vel.x),
     r2(p.vel.z),
     Math.round(p.ink),
+    r2(p.shieldT),
   ]);
   host.broadcast({ t: "snap", st: world.state, c: r2(world.clock), P, E: world.out.splice(0) });
 }
@@ -407,7 +389,8 @@ function clientMsg(m: Msg): void {
     lobbyStatus = "已进入房间 · 等房主开始";
     renderLobby();
   } else if (m.t === "refuse" || m.t === "busy") {
-    showError(m.t === "busy" ? "这个房间正在对战或已满（最多 4 人），过一会儿再试。" : String(m.why));
+    client?.close();
+    showError(m.t === "busy" ? "这个房间正在对战或已满，过一会儿再试。" : String(m.why));
   } else if (m.t === "lobby") {
     roster = m.roster as RosterEntry[];
     setup = m.setup as MatchSetup;
@@ -416,6 +399,8 @@ function clientMsg(m: Msg): void {
     setup = m.setup as MatchSetup;
     buildWorld(setup, m.roster as RosterEntry[], false);
     enterMatch();
+  } else if (m.t === "leaveSeat" && world) {
+    releaseSeat(m.id as number, !!m.replace);
   } else if (m.t === "snap" && world) {
     const st = m.st as World["state"];
     world.clock = m.c as number;
@@ -430,6 +415,7 @@ function clientMsg(m: Msg): void {
       p.kills = a[10];
       p.deaths = a[11];
       p.respawnT = a[12];
+      p.shieldT = a[16];
       const dead = !!(a[6] & 4);
       if (mine) {
         if (dead && !p.dead) p.dead = true;
@@ -462,7 +448,8 @@ function clientMsg(m: Msg): void {
 let meAcc = 0;
 function clientSend(dt: number): void {
   const p = me();
-  if (!client || !p) return;
+  // Sending the old position during the respawn wait can override the new spawn on the host.
+  if (!client || !p || p.dead) return;
   meAcc += dt;
   if (meAcc < 1 / NET.inputHz) return;
   meAcc = 0;
@@ -588,7 +575,7 @@ function aimAssist(dt: number, p: Player): void {
   let byaw = 0;
   let bpitch = 0;
   for (const q of world.players.values()) {
-    if (q.team === p.team || q.dead || q.submerged) continue;
+    if (q.team === p.team || q.dead || q.shieldT > 0 || q.submerged) continue;
     const pos = interpPos(q);
     if (Math.hypot(pos.x - p.pos.x, pos.z - p.pos.z) > p.w.range + 3) continue;
     _to.set(pos.x - camPos.x, pos.y + 0.8 - camPos.y, pos.z - camPos.z);
@@ -760,10 +747,13 @@ screen.className = "screen";
 ui.appendChild(screen);
 
 function show(name: ScreenName, html: string, clear = false): void {
+  // Preserve scroll when the host edits options or a guest joins the lobby.
+  const scroll = current === name ? screen.querySelector(".card")?.scrollTop : 0;
   current = name;
   screen.className = "screen" + (clear ? " clear" : "");
   screen.innerHTML = html;
   screen.classList.remove("off");
+  if (scroll) screen.querySelector(".card")?.scrollTo(0, scroll);
 }
 function hideScreen(): void {
   screen.classList.add("off");
@@ -791,7 +781,7 @@ function onKey(code: string): void {
 function title(): void {
   show(
     "title",
-    `<div><div class="logo"><span>INK</span><span>RUSH</span><small>2 v 2 涂地对战</small></div>
+    `<div><div class="logo"><span>INK</span><span>RUSH</span><small>2v2 · 3v3 涂地对战</small></div>
      <div class="press">${touchMode ? "点击屏幕开始" : "按任意键开始"}</div></div>`,
     true,
   );
@@ -824,8 +814,8 @@ function menu(): void {
     "menu",
     `<div class="card">
       <div class="logo menu-logo"><span>INK</span><span>RUSH</span></div>
-      <button class="big go" id="online">和朋友联机 <small>2v2 · 建房间 / 输房间码 · 最多 4 人</small></button>
-      <button class="big" id="vbots">和机器人练习 <small>2v2 · 单机</small></button>
+      <button class="big go" id="online">和朋友联机 <small>2v2 / 3v3 · 最多 6 人</small></button>
+      <button class="big" id="vbots">和机器人练习 <small>单机 · 自选阵容</small></button>
       <button class="big alt" id="help">怎么玩</button>
       <h2>你的名字</h2>
       <div class="row"><input class="txt" id="name" maxlength="16" value="${escapeHtml(settings.name)}"/></div>
@@ -878,6 +868,42 @@ function menu(): void {
 
 const SKILL_NAME: Record<BotSkill, string> = { chill: "休闲", fresh: "普通", fierce: "凶猛", legend: "地狱", ultimate: "终极" };
 
+function lineup(editable: boolean): string {
+  const counts = botCounts(roster, setup);
+  const team = (t: Team) => {
+    const players = roster.filter((e) => e.team === t);
+    const label = t === 0 ? "A 队" : "B 队";
+    const slots = Array.from({ length: setup.teamSize }, (_, i) => {
+      const r = players[i];
+      if (r) return `<div class="slot human ${r.id === myId ? "me" : ""}"><span>${escapeHtml(r.name)}</span><span>${WEAPONS[r.weapon].name}</span></div>`;
+      const filled = i < players.length + counts[t];
+      const content = filled ? "机器人" : "空位";
+      if (!editable) return `<div class="slot ${filled ? "bot" : "vacant"}">${content}</div>`;
+      const action = filled ? "移除" : "添加";
+      return `<button class="slot ${filled ? "bot" : "vacant"}" data-team="${t}" data-delta="${filled ? -1 : 1}" aria-label="${label}${action}机器人"><span>${content}</span><span>${filled ? "− 移除" : "＋ 添加人机"}</span></button>`;
+    });
+    return `<div class="team t${t}"><h3>${label} <small>${players.length + counts[t]} / ${setup.teamSize}</small></h3>${slots.join("")}</div>`;
+  };
+  const canShrink = canFit(roster, 2);
+  const mode = (size: 2 | 3) =>
+    `<button data-v="${size}" class="${setup.teamSize === size ? "sel" : "alt"}" ${!editable || (size === 2 && !canShrink) ? "disabled" : ""}>${size}v${size}</button>`;
+  return `<div class="lineup">
+    <div class="row">
+      <div class="row" data-group="teamSize">${mode(2)}${mode(3)}</div>
+      ${editable ? `<div class="row fill-controls"><button id="fill" class="${setup.bots ? "alt" : "sel"}">自动补满</button><button id="clear" class="${setup.bots && !counts[0] && !counts[1] ? "sel" : "alt"}">清空人机</button></div>`
+        : `<span class="small">房主设置 · ${setup.bots ? "手动安排" : "自动补满"}</span>`}
+    </div>
+    <div class="teams">${team(0)}${team(1)}</div>
+    <div class="small">${!canShrink ? "已有满员队伍，无法切回 2v2。" : editable ? "点席位增减人机，真人优先入队。空位可以留空。" : "房主可以调整模式和人机数量。"}</div>
+  </div>`;
+}
+
+function startLabel(): string {
+  const counts = botCounts(roster, setup);
+  const a = humanCount(roster, 0) + counts[0], b = humanCount(roster, 1) + counts[1];
+  return a && b ? `开始 · ${a}v${b}` : "自由练习";
+}
+
 function setupControls(editable: boolean): string {
   const opt = (id: string, items: [string, string][], cur: string) =>
     `<div class="row" data-group="${id}">${items.map(([v, l]) => `<button class="${v === cur ? "sel" : "alt"}" data-v="${v}" ${editable ? "" : "disabled"}>${l}</button>`).join("")}</div>`;
@@ -885,16 +911,37 @@ function setupControls(editable: boolean): string {
     <h2>地图</h2>${opt("map", MAPS.map((m, i) => [String(i), m.name]), String(setup.map))}
     <p class="small">${MAPS[setup.map].blurb}</p>
     <h2>机器人强度</h2>${opt("skill", (Object.keys(BOT_SKILL) as BotSkill[]).map((k) => [k, SKILL_NAME[k]]), setup.skill)}
-    ${setup.skill === "ultimate" ? '<p class="small">终极机器人会预判变向、闪避来弹。纯机器人队伍使用蓄力狙和速射枪。</p>' : ""}
+    ${setup.skill === "ultimate" ? '<p class="small">终极机器人会预判变向、闪避来弹。纯人机队依次配备蓄力狙、速射枪和加特林。</p>' : ""}
     <h2>时长</h2>${opt("seconds", [["90", "90 秒"], ["180", "3 分钟"], ["300", "5 分钟"]], String(setup.seconds))}`;
 }
 function bindSetup(after: () => void): void {
+  on("#fill", () => {
+    setup.bots = null;
+    after();
+  });
+  on("#clear", () => {
+    setup.bots = [0, 0];
+    after();
+  });
+  screen.querySelectorAll<HTMLButtonElement>("[data-delta]").forEach((button) => {
+    button.onclick = () => {
+      const t = Number(button.dataset.team) as Team;
+      setup.bots = botCounts(roster, setup);
+      setup.bots[t] += Number(button.dataset.delta);
+      sfx.ui();
+      after();
+    };
+  });
   screen.querySelectorAll<HTMLElement>("[data-group]").forEach((g) => {
     g.querySelectorAll<HTMLButtonElement>("button").forEach((b) => {
       b.onclick = () => {
         const k = g.dataset.group!;
         const v = b.dataset.v!;
-        if (k === "map") setup.map = +v;
+        if (k === "teamSize") {
+          if (!canFit(roster, +v)) return;
+          setup.teamSize = v === "3" ? 3 : 2;
+          if (setup.bots) setup.bots = botCounts(roster, setup);
+        } else if (k === "map") setup.map = +v;
         else if (k === "skill") setup.skill = v as BotSkill;
         else setup.seconds = +v;
         sfx.ui();
@@ -905,20 +952,21 @@ function bindSetup(after: () => void): void {
 }
 
 function setupScreen(): void {
+  myId = 0;
+  roster = localRoster();
   show(
     "setup",
-    `<div class="card"><h1>和机器人练习</h1><p>你和 1 个机器人一队，对面 2 个机器人。时间到时，涂地面积大的一队获胜。</p>
+    `<div class="card wide"><h1>和机器人练习</h1>
+     ${lineup(true)}
      ${setupControls(true)}
      <h2>武器</h2>${weaponPicker()}
-     <div class="row actions"><button class="go" id="start">开始！</button><button class="alt" id="back">返回</button></div></div>`,
+     <div class="row actions"><button class="go" id="start">${startLabel()}</button><button class="alt" id="back">返回</button></div></div>`,
   );
   bindSetup(setupScreen);
-  bindWeapons();
+  bindWeapons(setupScreen);
   on("#back", menu);
   on("#start", () => {
     role = "offline";
-    myId = 0;
-    roster = [{ id: 0, name: settings.name, team: 0, weapon: settings.weapon, bot: false, slot: 0 }];
     startHostMatch();
   });
 }
@@ -926,7 +974,7 @@ function setupScreen(): void {
 function onlineScreen(): void {
   show(
     "online",
-    `<div class="card"><h1>和朋友联机</h1><p>2v2，一个房间最多 4 人，空位由机器人补上。房主的手机运行整局游戏，其他人直接连到房主。</p>
+    `<div class="card"><h1>和朋友联机</h1><p>房主可以选 2v2 或 3v3，最多 6 人，可自选机器人数量。房主的手机运行整局游戏，其他人直接连到房主。</p>
      <div class="row"><button class="go" id="create">创建房间</button><button id="quick">快速匹配</button></div>
      <h2>加入朋友的房间</h2>
      <div class="row"><input class="txt code" id="code" maxlength="5" placeholder="房间码" autocapitalize="characters" autocomplete="off"/><button id="join">加入</button></div>
@@ -960,9 +1008,11 @@ function hostLobby(code: string, quick: boolean, taken?: () => void): void {
   role = "host";
   myId = 0;
   lobbyCode = quick ? "" : code;
-  roster = [{ id: 0, name: settings.name, team: 0, weapon: settings.weapon, bot: false, slot: 0 }];
+  roster = localRoster();
   host?.close();
+  peerToId.clear();
   host = new HostSession(code, quick);
+  host.playerLimit = setup.teamSize * 2;
   host.onReady = () => {
     lobbyStatus = quick ? "快速匹配房间已开 · 其他点「快速匹配」的人会进到这里" : "房间已开好 · 把链接或房间码发给朋友";
     renderLobby();
@@ -1000,6 +1050,8 @@ function lobbyChanged(): void {
       r.weapon = settings.weapon;
     }
   });
+  host.playerLimit = setup.teamSize * 2;
+  if (setup.bots) setup.bots = botCounts(roster, setup);
   host.broadcast({ t: "lobby", roster, setup });
   if (current === "lobby") renderLobby();
 }
@@ -1014,33 +1066,27 @@ function renderLobby(): void {
   const isHost = role === "host";
   const link = lobbyCode ? shareLink(lobbyCode) : "";
   const canShare = !!link && typeof navigator.share === "function";
-  const team = (t: Team) =>
-    `<div class="team t${t}"><h3>${t === 0 ? "A 队" : "B 队"}</h3>${Array.from({ length: TEAM_SIZE }, (_, i) => i)
-      .map((i) => {
-        const r = roster.filter((e) => e.team === t && !e.bot)[i];
-        return r ? `<div class="slot ${r.id === myId ? "me" : ""}"><span>${escapeHtml(r.name)}</span><span>${WEAPONS[r.weapon].name}</span></div>` : `<div class="slot bot"><span>机器人</span><span></span></div>`;
-      })
-      .join("")}</div>`;
-  const humans = roster.filter((r) => !r.bot).length;
+  const local = roster.find((r) => r.id === myId);
+  const canSwap = local && humanCount(roster, local.team === 0 ? 1 : 0) < setup.teamSize;
   show(
     "lobby",
     `<div class="card wide"><h1>${lobbyCode ? `房间 <span class="code-big">${lobbyCode}</span>` : "快速匹配"}</h1>
       ${link ? `<p>把链接发给朋友（点击复制），或者让他们在「加入」里输入房间码：</p><div class="link" id="link">${link}</div>${canShare ? `<div class="row" style="margin-top:8px"><button class="alt" id="share">分享链接…</button></div>` : ""}` : ""}
       <div class="status">${escapeHtml(lobbyStatus)}</div>
-      <div class="teams" style="margin-top:12px">${team(0)}${team(1)}</div>
-      <div class="row" style="margin-top:10px"><button class="alt" id="swap">换队</button></div>
+      ${lineup(isHost)}
+      <div class="row" style="margin-top:10px"><button class="alt" id="swap" ${canSwap ? "" : "disabled"}>${canSwap ? "换队" : "对方队伍已满"}</button></div>
       <h2>武器</h2>${weaponPicker()}
       ${setupControls(isHost)}
-      <div class="row actions">${isHost ? `<button class="go" id="start">开始（${humans} 人${humans < TEAM_SIZE * 2 ? " + 机器人" : ""}）</button>` : `<span class="small">等房主开始</span>`}<button class="alt" id="leave">离开</button></div></div>`,
+      <div class="row actions">${isHost ? `<button class="go" id="start">${startLabel()}</button>` : `<span class="small">等房主开始</span>`}<button class="alt" id="leave">离开</button></div></div>`,
   );
   on("#leave", leaveOnline);
   on("#link", () => void copyText(link).then((ok) => ((lobbyStatus = ok ? "链接已复制，发给朋友吧" : "复制失败，长按链接手动复制"), renderLobby())));
-  on("#share", () => void navigator.share?.({ title: "INK RUSH 2v2", text: `来打一局涂地！房间码 ${lobbyCode}`, url: link }).catch(() => undefined));
+  on("#share", () => void navigator.share?.({ title: "INK RUSH 涂地对战", text: `来打一局涂地！房间码 ${lobbyCode}`, url: link }).catch(() => undefined));
   on("#swap", () => {
     if (isHost) {
       const r = roster.find((e) => e.id === myId)!;
       const other = (1 - r.team) as Team;
-      if (roster.filter((e) => e.team === other && !e.bot).length < TEAM_SIZE) r.team = other;
+      if (humanCount(roster, other) < setup.teamSize) r.team = other;
       lobbyChanged();
     } else client?.send({ t: "swap" });
   });
@@ -1082,6 +1128,7 @@ function leaveOnline(): void {
   client?.close();
   host = null;
   client = null;
+  if (role === "client") setup = { ...setup, bots: null };
   role = "offline";
   world = null;
   showBackdrop();
@@ -1126,7 +1173,7 @@ function help(): void {
   show(
     "help",
     `<div class="card"><h1>怎么玩</h1>
-    <p>两队各 2 人。时间到时，地面涂得多的一队获胜。把对手打倒，他会回基地等几秒才能复活。</p>
+    <p>选择 2v2 或 3v3，空位可以留空或添加机器人。时间到时，地面涂得多的一队获胜。被击倒后回基地复活，前 ${HP.spawnShield} 秒无敌，脚下敌墨也不会造成伤害。</p>
     <div class="keys-list">${controls}</div>
     <p>踩在敌方的墨上会变慢、掉血。涂地会攒大招能量。墨水用完了就潜进自己的颜色里补。</p>
     <div class="row"><button id="back">返回</button></div></div>`,

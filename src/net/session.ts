@@ -1,5 +1,5 @@
 /**
- * Online play: one host, up to seven guests, all over WebRTC (PeerJS for the introductions: the
+ * Online play: one host, up to five guests, all over WebRTC (PeerJS for the introductions: the
  * host takes a peer id made of the build and the room code, guests connect to it). The host's
  * browser runs the match (see World); guests send their own movement and shots and draw what
  * the host sends back. No server of our own is involved.
@@ -80,6 +80,7 @@ export class HostSession {
   onError: ((why: string) => void) | null = null;
   /** Taking new players (the lobby); a running match turns newcomers away. */
   open = true;
+  playerLimit = MAX_PLAYERS;
   /** Last time each guest was heard from: a closed tab never says goodbye, so silence counts. */
   private readonly seen = new Map<string, number>();
   private watch = 0;
@@ -94,19 +95,19 @@ export class HostSession {
     this.peer = p;
     p.on("open", () => this.onReady?.());
     p.on("connection", (c) => {
-      if (!this.open || this.conns.size >= MAX_PLAYERS - 1) {
-        c.on("open", () => {
+      c.on("open", () => {
+        // Check when the channel opens, including simultaneous joins and mode changes.
+        if (!this.open || this.conns.size >= this.playerLimit - 1) {
           c.send(JSON.stringify({ t: "busy" }));
           setTimeout(() => c.close(), 300);
-        });
-        return;
-      }
-      c.on("open", () => {
+          return;
+        }
         this.conns.set(c.peer, c);
         this.seen.set(c.peer, performance.now());
         this.onJoin?.(c.peer);
       });
       c.on("data", (d) => {
+        if (!this.conns.has(c.peer)) return;
         this.seen.set(c.peer, performance.now());
         if (typeof d !== "string") return;
         try {

@@ -16,7 +16,7 @@ export interface Solid {
   ramp?: { axis: "x" | "z"; dir: 1 | -1; lo: number };
   /** Paint-proof (a spawn pad's glass, the tower's roof trim): walkable, never inked. */
   noPaint?: boolean;
-  kind?: "block" | "crate" | "base" | "tower" | "wall" | "step" | "pillar" | "grate";
+  kind?: "block" | "crate" | "base" | "tower" | "wall" | "step" | "pillar" | "grate" | "stall";
 }
 
 export interface MapDef {
@@ -149,7 +149,7 @@ const YARD: MapDef = {
  */
 const COURT: MapDef = {
   name: "天台球场",
-  blurb: "2v2 专用小地图：两端低台、中间小土坡、一侧高走道，碰面快。",
+  blurb: "紧凑小地图，两端低台、中间小土坡、一侧高走道，碰面快。",
   halfX: 16,
   halfZ: 28,
   res: 4,
@@ -179,10 +179,12 @@ const COURT: MapDef = {
     [
       [-2, -25.5],
       [2, -25.5],
+      [0, -25.5],
     ],
     [
       [2, 25.5],
       [-2, 25.5],
+      [0, 25.5],
     ],
   ],
 };
@@ -241,16 +243,56 @@ const TERRACE: MapDef = {
     [
       [-2, -27.5],
       [2, -27.5],
+      [0, -27.5],
     ],
     [
       [2, 27.5],
       [-2, 27.5],
+      [0, 27.5],
     ],
   ],
 };
 
-/** COURT first: it's the default for 2 v 2. Then the varied terrace, then the two bigger stages. */
-export const MAPS: MapDef[] = [COURT, TERRACE, PLAZA, YARD];
+// Alternate breaks in the stalls let players cross lanes without running down a long sightline.
+// The stall roofs are out of reach, so they do not count towards turf.
+const stall = (x: number, z: number, w: number, d: number): Solid =>
+  ({ ...box(x, x + w, z, z + d, 3.5, "stall"), noPaint: true });
+
+const MARKET: MapDef = {
+  name: "霓虹夜市",
+  blurb: "错开摊位挡住狙击线，走侧巷绕后，或用跳弹枪斜打墙面。",
+  halfX: 19,
+  halfZ: 30,
+  res: 4,
+  time: "dusk",
+  solids: [
+    ...sym([
+      box(-8, 8, -30, -25, 1, "base"),
+      ramp(-4, 4, -25, -22, 0, 1, "z", -1),
+      ramp(8, 11, -29, -25, 0, 1, "x", -1),
+      ramp(-11, -8, -29, -25, 0, 1, "x", 1),
+      // Split the approach from spawn. The outside passages are open at both ends.
+      stall(-3, -19, 7, 3),
+      stall(-14, -22, 5, 4),
+      stall(10, -20, 6, 3),
+      box(-19, -16, -14, -11, 1.1, "crate"),
+      stall(-10, -13, 4, 7),
+      stall(4, -12, 7, 3),
+      box(14, 19, -10, -7, 1.1, "crate"),
+      // Zigzag across the centre between the food stands or circle the outside blocks.
+      stall(-3, -7, 4, 3),
+      stall(8, -5, 4, 4),
+      stall(-17, -5, 4, 4),
+      box(4, 6, -5, -3, 1.1, "crate"),
+    ]),
+    stall(-5, -1, 3, 2),
+    stall(2, -1, 3, 2),
+  ],
+  spawns: [[[-3, -27], [3, -27], [0, -27]], [[3, 27], [-3, 27], [0, 27]]],
+};
+
+// Keep existing map indices stable.
+export const MAPS: MapDef[] = [COURT, TERRACE, PLAZA, YARD, MARKET];
 /** The menus' backdrop stage. */
 export const BACKDROP_MAP = PLAZA;
 

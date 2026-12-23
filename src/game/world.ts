@@ -76,7 +76,7 @@ export class Player {
     public name: string,
     public team: Team,
     public weapon: WeaponId,
-    readonly bot: boolean,
+    public bot: boolean,
     public slot: number,
   ) {}
 
@@ -102,6 +102,7 @@ export interface Shot {
   pos: THREE.Vector3;
   vel: THREE.Vector3;
   travelled: number;
+  bounced: boolean;
   range: number;
   damage: number;
   splat: number;
@@ -186,7 +187,12 @@ export class World {
     p.hp = HP.max;
     p.dead = false;
     p.ink = INK.max;
-    p.shieldT = HP.spawnShield;
+    p.shieldT = p.respawnT = 0;
+    p.onGround = true;
+    p.firing = p.rolling = false;
+    p.fireCD = p.heldFor = p.rollHitT = 0;
+    p.lastRollX = x;
+    p.lastRollZ = z;
     p.swim = p.submerged = false;
     p.specialT = -1;
     p.charge = 0;
@@ -237,6 +243,7 @@ export class World {
         const p = this.players.get(e.id);
         if (p) {
           this.place(p);
+          p.shieldT = HP.spawnShield;
           p.pos.set(e.x, e.y, e.z);
           p.from.copy(p.pos);
           p.to.copy(p.pos);
@@ -451,6 +458,7 @@ export class World {
       pos: o.clone(),
       vel: v.clone(),
       travelled: 0,
+      bounced: false,
       range: w.kind === "roller" ? w.range * 0.8 : w.range,
       damage: w.kind === "roller" ? (w.flingDamage ?? 38) : w.damage,
       splat: w.splat,
@@ -530,6 +538,10 @@ export class World {
 
   /** Step the rules (host) and the flying things (everyone). */
   step(dt: number): void {
+    // One shared timer for hits, explosions and enemy ink. Clients resync from snapshots.
+    for (const p of this.players.values()) {
+      if (p.shieldT > 0) p.shieldT = p.shieldT <= dt + 1e-9 ? 0 : p.shieldT - dt;
+    }
     // Shots.
     for (const s of this.shots) {
       if (s.dead) continue;
@@ -539,6 +551,20 @@ export class World {
       const nx = s.pos.x + s.vel.x * dt;
       const ny = s.pos.y + s.vel.y * dt;
       const nz = s.pos.z + s.vel.z * dt;
+      const h = this.arena.height(nx, nz);
+      const bounce = WEAPONS[s.weapon].ricochet;
+      if (bounce && !s.bounced && h - ny > 0.3 && ny > this.arena.height(s.pos.x, s.pos.z)) {
+        // Probe each axis to find the face. At an outside corner reflect both components.
+        // Use the same flight for remote cosmetic shots, but only the host applies hits.
+        const hitX = this.arena.height(nx, s.pos.z) >= ny;
+        const hitZ = this.arena.height(s.pos.x, nz) >= ny;
+        if (hitX || !hitZ) s.vel.x *= -1;
+        if (hitZ || !hitX) s.vel.z *= -1;
+        s.bounced = true;
+        s.damage = Math.round(s.damage * bounce);
+        s.pos.y = ny;
+        continue;
+      }
       if (!s.ghost) {
         const blast = WEAPONS[s.weapon].blast;
         for (const q of this.players.values()) {
@@ -560,7 +586,6 @@ export class World {
           continue;
         }
       }
-      const h = this.arena.height(nx, nz);
       if (ny <= h) {
         // Hit the ground, or a wall (a wall is taller than where the blob is): ink where it lands.
         const wall = h - ny > 0.3;
@@ -621,17 +646,16 @@ export class World {
       if (p.dead) {
         p.respawnT -= dt;
         if (p.respawnT <= 0) {
-          this.place(p);
-          this.emit({ k: "respawn", id: p.id, x: p.pos.x, y: p.pos.y, z: p.pos.z });
+          const [x, y, z] = this.arena.spawn(p.team, p.slot);
+          this.emit({ k: "respawn", id: p.id, x, y, z });
         }
         continue;
       }
-      p.shieldT -= dt;
       p.hpDelay -= dt;
       if (p.hpDelay <= 0) p.hp = Math.min(HP.max, p.hp + HP.regen * dt);
       // Enemy ink stings.
       const under = this.paint.ownerAt(p.pos.x, p.pos.z);
-      if (p.onGround && under !== 0 && under !== p.team + 1 && p.hp > MOVE.enemyInkHpFloor) {
+      if (p.shieldT <= 0 && p.onGround && under !== 0 && under !== p.team + 1 && p.hp > MOVE.enemyInkHpFloor) {
         p.hp = Math.max(MOVE.enemyInkHpFloor, p.hp - MOVE.enemyInkDps * dt);
         p.hpDelay = Math.max(p.hpDelay, 0.3);
       }

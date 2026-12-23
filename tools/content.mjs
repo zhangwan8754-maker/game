@@ -69,7 +69,7 @@ async function fire(page, ms, { walk = false, pitch = -0.35 } = {}) {
 const mine = (page, k) => page.evaluate((k) => window.__ev.filter((e) => e.k === k && (e.id === window.__ink.myId || e.by === window.__ink.myId)), k);
 
 // ---------------------------------------------------------------- weapons
-for (const weapon of ["blaster", "scatter", "gatling", "cannon", "roller", "brush", "longshot"]) {
+for (const weapon of ["blaster", "scatter", "gatling", "cannon", "roller", "brush", "longshot", "ricochet"]) {
   const { page, errors } = await match(weapon);
   const a = await me(page);
   const roll = weapon === "roller" || weapon === "brush";
@@ -161,7 +161,7 @@ for (const weapon of ["blaster", "scatter", "gatling", "cannon", "roller", "brus
 }
 
 // ---------------------------------------------------------------- bot skill: chill vs legend
-// Stand still in the open for 30 s against two enemy bots; count how often they splat us.
+// Include several respawn cycles after the initial approach. Count game time, not rendering time.
 const deaths = {};
 for (const skill of ["chill", "legend"]) {
   const { page, errors } = await match("blaster", { map: 0, skill });
@@ -175,12 +175,12 @@ for (const skill of ["chill", "legend"]) {
       }
     }, 300);
   });
-  await page.waitForTimeout(30000);
+  await page.waitForFunction(() => window.__ink.world.clock <= window.__ink.world.seconds - 60, null, { timeout: 180000 });
   deaths[skill] = await page.evaluate(() => window.__ink.world.players.get(window.__ink.myId).deaths);
   check(`${skill}: no page errors`, errors.length === 0, errors.join(" | "));
   await page.close();
 }
-check("legend bots are deadlier than chill bots", deaths.legend > deaths.chill, `splatted ${deaths.chill}x by chill, ${deaths.legend}x by legend in 30 s`);
+check("legend bots are deadlier than chill bots", deaths.legend > deaths.chill, `splatted ${deaths.chill}x by chill, ${deaths.legend}x by legend in 60 game seconds`);
 
 await browser.close();
 process.exit(ok.every(Boolean) ? 0 : 1);

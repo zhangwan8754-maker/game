@@ -46,6 +46,7 @@ class Blot {
   private readonly crest: THREE.Mesh;
   private readonly feet: THREE.Mesh[] = [];
   private readonly weapon = new THREE.Group();
+  private readonly shield: THREE.Mesh;
   /** A gatling's barrels: they spin while it fires. */
   private spin: THREE.Object3D | null = null;
   private readonly tag: THREE.Sprite | null;
@@ -99,6 +100,12 @@ class Blot {
     this.body.add(this.tankInk);
     this.buildWeapon(dark);
     this.body.add(this.weapon);
+    this.shield = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(1.06, 1),
+      new THREE.MeshBasicMaterial({ color: 0xaafaff, transparent: true, opacity: 0.42, wireframe: true, depthWrite: false }),
+    );
+    this.shield.position.y = 0.8;
+    this.root.add(this.shield);
     this.root.add(this.body);
 
     this.blob = new THREE.Mesh(new THREE.SphereGeometry(0.5, 20, 12), this.inkMat);
@@ -137,6 +144,19 @@ class Blot {
       const t = new THREE.Mesh(new THREE.SphereGeometry(0.12, 10, 8), this.inkMat);
       t.position.set(0, 0.16, -0.05);
       g.add(b, n, t);
+    } else if (this.p.weapon === "ricochet") {
+      const core = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.18, 0.68), dark);
+      core.position.z = 0.14;
+      g.add(core);
+      for (const side of [-1, 1]) {
+        const fin = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.26, 0.5), this.inkMat);
+        fin.position.set(0.12 * side, 0.03, 0.2);
+        fin.rotation.x = -0.24;
+        g.add(fin);
+      }
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.136, 0.035, 6, 6), metal);
+      rim.position.z = 0.5;
+      g.add(rim);
     } else if (this.p.weapon === "roller") {
       g.position.set(0, 0.25, 0.75);
       const r = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 1.3, 16).rotateZ(Math.PI / 2), this.inkMat);
@@ -214,6 +234,11 @@ class Blot {
     const speed = Math.hypot(p.vel.x, p.vel.z);
     const swim = p.swim;
     const hidden = p.submerged && p.team !== localTeam && pos.distanceTo(viewer) > 4.5;
+    this.shield.visible = p.shieldT > 0 && !hidden;
+    if (this.shield.visible) {
+      this.shield.rotation.y = t * 1.4;
+      this.shield.scale.setScalar(1 + 0.035 * Math.sin(t * 10));
+    }
     this.body.visible = !swim;
     this.blob.visible = swim && !p.submerged;
     this.ripple.visible = p.submerged && !hidden;

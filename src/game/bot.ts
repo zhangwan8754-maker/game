@@ -4,7 +4,7 @@
  * in sight and range: aim with a skill-dependent error, strafe, fire, the odd bomb and the
  * special), and refilling (swim in own ink when the tank runs low).
  */
-import { BOMB, BOT_SKILL, type BotSkill, MOVE, SHOT, SPECIAL } from "../config";
+import { BEAM, BOMB, BOT_SKILL, type BotSkill, MOVE, SHOT, SPECIAL } from "../config";
 import type { Arena } from "../world/map";
 import { hashRng } from "../world/paint";
 import { AimTrack, ENGAGE, footwork, holdTrigger } from "./combat";
@@ -226,7 +226,9 @@ export class BotBrain {
         if (S.hop > 0 && p.onGround && this.R() < S.hop * dt) c.jump = true;
         if (this.seenT > S.react) {
           if (w.kind === "charge") {
-            c.fire = !(p.charge >= 0.98 || (p.charge > 0.5 && d < 8));
+            c.fire = this.skill === "legend"
+              ? p.charge < 1 && !(t.hp <= BEAM.partialDamage && p.charge > 0.35 && d < 14)
+              : !(p.charge >= 0.98 || (p.charge > 0.5 && d < 8));
           } else if (w.kind === "roller") c.fire = d < 6;
           else c.fire = d < w.range + 2;
           if (d > 7 && d < 14 && p.ink > 75 && this.R() < S.bombs * dt * 0.8) c.bomb = true;
@@ -327,7 +329,7 @@ export class BotBrain {
     let best: Player | null = null;
     let bd = Infinity;
     for (const q of world.players.values()) {
-      if (q.team === p.team || q.dead || (ultimate && q.shieldT > 0)) continue;
+      if (q.team === p.team || q.dead || q.shieldT > 0) continue;
       const d = p.pos.distanceTo(q.pos);
       const range = ultimate ? ENGAGE[p.weapon] : p.w.range + 5;
       if (d > range || (q.submerged && d > S.sense)) continue;

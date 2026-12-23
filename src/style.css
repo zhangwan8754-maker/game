@@ -1003,3 +1003,99 @@ body.short .card .actions {
   height: 8px;
   border-radius: 2px 2px 7px 7px;
 }
+
+/* Pre-match lineups are shared by practice and online rooms. */
+.lineup {
+  margin-top: 12px;
+}
+.lineup .row {
+  gap: 7px;
+}
+.lineup .fill-controls {
+  margin-left: auto;
+}
+.lineup .teams {
+  margin: 12px 0 6px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.lineup .team {
+  color: #fff;
+  background: linear-gradient(110deg, #1c193dcc, #131536af), var(--a);
+  border-top: 5px solid var(--a);
+}
+.lineup .t1 {
+  background: linear-gradient(110deg, #1c193dcc, #131536af), var(--b);
+  border-color: var(--b);
+}
+.lineup h3 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.lineup .slot {
+  box-sizing: border-box;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 37px;
+  font-size: 15px;
+  line-height: 1.25;
+  box-shadow: none;
+}
+.lineup .slot span:first-child {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lineup .slot span:last-child {
+  flex-shrink: 0;
+}
+.lineup .slot.bot {
+  background: #ffffff20;
+  font-style: normal;
+  opacity: 1;
+}
+.lineup .slot.vacant {
+  border: 1px dashed #ffffff88;
+  background: transparent;
+}
+.lineup button:disabled:not(.sel) {
+  opacity: 0.55;
+  cursor: default;
+}
+body.short .lineup .slot {
+  min-height: 32px;
+  font-size: 14px;
+}
+body.short .lineup .row button {
+  padding: 8px 13px;
+}
+body.short .lineup .teams {
+  gap: 9px;
+  margin-top: 8px;
+}
+.card.wide .weapons {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+#hud .head i.w-ricochet {
+  background: transparent;
+  width: 11px;
+  height: 11px;
+  border: solid #fff;
+  border-width: 4px 4px 0 0;
+  transform: rotate(45deg);
+}
+#hud .shield {
+  position: absolute;
+  left: 50%;
+  top: 24%;
+  transform: translateX(-50%);
+  border-radius: 24px;
+  background: #10233ce8;
+  color: #b4faff;
+  border: 2px solid #8aeefb;
+  padding: 5px 14px;
+  font-size: clamp(13px, 3.2vh, 18px);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
