@@ -5,7 +5,7 @@ import { moveSpeed, type Player, type World } from "./world";
 
 // Beyond the listed range blobs drop faster, but can still hit. Cannon rounds burst instead.
 export const ENGAGE: Record<WeaponId, number> = {
-  blaster: 22, gatling: 25, scatter: 16, cannon: 14, roller: 19, brush: 19, longshot: 31,
+  blaster: 22, ricochet: 23, gatling: 25, scatter: 16, cannon: 14, roller: 19, brush: 19, longshot: 31,
 };
 
 /** Remember reversals instead of extrapolating a strafing player straight through every turn. */

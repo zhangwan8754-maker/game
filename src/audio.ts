@@ -76,6 +76,10 @@ export class Sfx {
         this.tone(720 + Math.random() * 120, 240, 0.09, 0.12 * near, "triangle");
         this.hiss(0.06, 0.08 * near, 2400, 2);
         break;
+      case "ricochet":
+        this.tone(1220, 360, 0.1, 0.11 * near, "triangle");
+        this.hiss(0.05, 0.06 * near, 3100, 3);
+        break;
       case "scatter":
         this.tone(260, 90, 0.12, 0.16 * near, "square");
         this.hiss(0.12, 0.16 * near, 1500, 0.9);

@@ -17,6 +17,7 @@ export class Hud {
   private readonly turf: HTMLElement;
   private readonly feed: HTMLElement;
   private readonly center: HTMLElement;
+  private readonly shield: HTMLElement;
   private readonly cross: HTMLElement;
   private readonly banner: HTMLElement;
   private readonly net: HTMLElement;
@@ -44,6 +45,7 @@ export class Hud {
       <div class="turf">0<small>p</small></div>
       <div class="feed"></div>
       <div class="center"></div>
+      <div class="shield" hidden></div>
       <div class="banner"></div>
       <canvas class="map" width="120" height="200"></canvas>
       <div class="net"></div>
@@ -60,6 +62,7 @@ export class Hud {
     this.turf = $(".turf");
     this.feed = $(".feed");
     this.center = $(".center");
+    this.shield = $(".shield");
     this.cross = $(".cross");
     this.banner = $(".banner");
     this.net = $(".net");
@@ -155,6 +158,8 @@ export class Hud {
       this.turf.innerHTML = `${Math.floor(me.turf)}<small>点</small>`;
       this.cross.classList.toggle("charge", me.charge > 0);
       this.cross.style.setProperty("--c", String(me.charge));
+      this.shield.hidden = me.dead || me.shieldT <= 0;
+      if (!this.shield.hidden) this.shield.textContent = `复活无敌  ${(Math.ceil(me.shieldT * 10) / 10).toFixed(1)} 秒`;
       if (me.dead) this.center.innerHTML = `<div class="dead">被击倒了</div><div>${Math.max(0, me.respawnT).toFixed(1)} 秒后复活</div>`;
       else if (me.ink < 12 && world.state === "play")
         this.center.innerHTML = `<div class="hint">墨水不够了 · ${this.touch ? "点<b>潜游</b>" : "按住 <b>Shift</b>"}在自己的墨里补墨</div>`;

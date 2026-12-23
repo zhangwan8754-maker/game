@@ -1,7 +1,7 @@
 /** Every tuned number in one place: teams, movement, weapons, the match. */
 
 export type Team = 0 | 1;
-export type WeaponId = "blaster" | "roller" | "longshot" | "scatter" | "gatling" | "cannon" | "brush";
+export type WeaponId = "blaster" | "roller" | "longshot" | "scatter" | "gatling" | "cannon" | "brush" | "ricochet";
 
 /** Ink colour pairs; a match picks one. [team 0, team 1]. */
 export const PALETTES: [number, number][] = [
@@ -12,9 +12,8 @@ export const PALETTES: [number, number][] = [
 ];
 export const PALETTE_NAMES = ["橙 / 蓝", "青柠 / 品红", "柠檬黄 / 紫", "玫红 / 青"];
 
-/** 2 v 2: two a side, four in a room; bots fill any empty seat. */
-export const TEAM_SIZE = 2;
-export const MAX_PLAYERS = TEAM_SIZE * 2;
+/** Transport ceiling. The host also checks the selected team size at admission. */
+export const MAX_PLAYERS = 6;
 
 export const MOVE = {
   walk: 5.6,
@@ -43,7 +42,7 @@ export const INK = {
   regenDelay: 0.35,
 };
 
-export const HP = { max: 100, regenDelay: 1.6, regen: 60, respawn: 3.2, spawnShield: 1.2 };
+export const HP = { max: 100, regenDelay: 1.6, regen: 60, respawn: 3.2, spawnShield: 2.5 };
 
 export interface WeaponDef {
   id: WeaponId;
@@ -76,6 +75,8 @@ export interface WeaponDef {
   shotSize?: number;
   /** Paints a thin trail of droplets in flight. */
   trail?: boolean;
+  /** Fraction of damage retained after one bounce off a vertical face. */
+  ricochet?: number;
 }
 
 export const WEAPONS: Record<WeaponId, WeaponDef> = {
@@ -177,6 +178,23 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     blast: { radius: 2.6, near: 60, far: 30 },
     shotSize: 1.9,
   },
+  ricochet: {
+    id: "ricochet",
+    name: "跳弹枪",
+    kind: "auto",
+    blurb: "斜射墙面能反弹一次，绕过转角。直击 38，反弹 30。",
+    rate: 0.16,
+    ink: 1.8,
+    damage: 38,
+    speed: 31,
+    range: 16,
+    spread: 0.025,
+    splat: 0.85,
+    special: 195,
+    walkWhileFiring: 0.82,
+    shotSize: 1.15,
+    ricochet: 0.8,
+  },
   brush: {
     id: "brush",
     name: "刷子",
@@ -198,7 +216,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     shotSize: 0.7,
   },
 };
-export const WEAPON_ORDER: WeaponId[] = ["blaster", "scatter", "gatling", "cannon", "roller", "brush", "longshot"];
+export const WEAPON_ORDER: WeaponId[] = ["blaster", "scatter", "gatling", "cannon", "roller", "brush", "longshot", "ricochet"];
 
 /** Shared by the shot simulation and bots predicting the flight of a blob. */
 export const SHOT = { muzzleHeight: 1.15, muzzleOffset: 0.5, gravity: 7, lateGravity: 30, lift: 0.035, flingLift: 0.16, flingSpeed: 0.8 };
@@ -219,7 +237,7 @@ export const BOT_SKILL = {
   fresh: { aim: 0.08, react: 0.32, bombs: 0.35, think: 0.35, strafe: 0.6, holdSpecial: 9, sense: 5, hop: 0, refill: 18, focus: false },
   fierce: { aim: 0.035, react: 0.18, bombs: 0.6, think: 0.35, strafe: 0.6, holdSpecial: 9, sense: 5, hop: 0, refill: 18, focus: false },
   /** 地狱: near-perfect aim, quick to react and rethink, dodges, focuses the weakest, specials at once. */
-  legend: { aim: 0.012, react: 0.09, bombs: 0.9, think: 0.18, strafe: 0.3, holdSpecial: 2.5, sense: 8, hop: 0.9, refill: 26, focus: true },
+  legend: { aim: 0.010, react: 0.075, bombs: 0.9, think: 0.145, strafe: 0.28, holdSpecial: 2.5, sense: 8, hop: 0.9, refill: 26, focus: true },
   /** 终极: predict shots and use each weapon's best engagement distance. */
   ultimate: { aim: 0.002, react: 0.015, bombs: 1.5, think: 0.05, strafe: 0.23, holdSpecial: 3, sense: 8, hop: 0, refill: 23, focus: true },
 } as const;

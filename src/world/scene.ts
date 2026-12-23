@@ -112,7 +112,45 @@ const KIND_COLOR: Record<string, number> = {
   step: 0xc9b896,
   pillar: 0xa59a8a,
   grate: 0x4d5663,
+  stall: 0x333052,
 };
+
+/** Decorate all market stalls in two batches, even on mobile. */
+function marketTrim(stalls: Solid[]): THREE.Group {
+  const group = new THREE.Group();
+  const bands: THREE.BufferGeometry[] = [];
+  const lights: THREE.BufferGeometry[] = [];
+  const colors = [0xff5977, 0x55efd7, 0xffb946];
+  function trim(g: THREE.BufferGeometry, color: number, lit = false) {
+    const c = new THREE.Color(color);
+    const rgb = new Float32Array(g.attributes.position.count * 3);
+    for (let i = 0; i < rgb.length; i += 3) c.toArray(rgb, i);
+    g.setAttribute("color", new THREE.BufferAttribute(rgb, 3));
+    (lit ? lights : bands).push(g);
+  }
+  for (const s of stalls) {
+    const w = s.x1 - s.x0, d = s.z1 - s.z0;
+    const x = s.x0 + w / 2, z = s.z0 + d / 2;
+    const accent = colors[(w + d) % colors.length];
+    trim(new THREE.BoxGeometry(w + 0.1, 0.12, d + 0.1).translate(x, 3.38, z), accent, true);
+    trim(new THREE.BoxGeometry(w + 0.04, 0.08, d + 0.04).translate(x, 0.8, z), accent, true);
+    for (const side of [-1, 1]) {
+      const edge = z + side * d / 2;
+      for (let i = 0; i < w * 2; i++) {
+        const awning = new THREE.BoxGeometry(0.5, 0.09, 0.65).rotateX(side * 0.45);
+        trim(awning.translate(s.x0 + i / 2 + 0.25, 2.64, edge + side * 0.25), i % 2 ? accent : 0xfff3ce);
+      }
+      trim(new THREE.BoxGeometry(w - 0.6, 1.2, 0.04).translate(x, 1.58, edge), 0x19192d);
+      for (let i = 0; i < w - 1; i++) {
+        const lantern = new THREE.SphereGeometry(0.15, 8, 6).scale(1, 1.4, 1);
+        trim(lantern.translate(s.x0 + i + 1, 2.14, edge + side * 0.18), i % 2 ? accent : 0xffda93, true);
+      }
+    }
+  }
+  group.add(new THREE.Mesh(mergeGeometries(bands), new THREE.MeshStandardMaterial({ vertexColors: true })));
+  group.add(new THREE.Mesh(mergeGeometries(lights), new THREE.MeshBasicMaterial({ vertexColors: true })));
+  return group;
+}
 
 export class ArenaView {
   readonly group = new THREE.Group();
@@ -162,6 +200,9 @@ export class ArenaView {
       m.receiveShadow = true;
       this.group.add(m);
     }
+
+    const stalls = def.solids.filter((s) => s.kind === "stall");
+    if (stalls.length) this.group.add(marketTrim(stalls));
 
     // Base pads: a glowing ring in each team's colour.
     for (const t of [0, 1] as const) {
