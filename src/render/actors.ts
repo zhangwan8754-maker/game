@@ -5,6 +5,7 @@
  * their own ink they're only a ripple (and invisible to the other team unless close).
  */
 import * as THREE from "three";
+import { disposeGroup } from "./dispose";
 import { type Team, WEAPONS } from "../config";
 import type { GameEvent, Player, World } from "../game/world";
 
@@ -264,7 +265,7 @@ class Blot {
   }
 
   dispose(): void {
-    this.root.removeFromParent();
+    disposeGroup(this.root);
   }
 }
 
@@ -442,6 +443,8 @@ export class Actors {
       (r.m.material as THREE.MeshBasicMaterial).opacity = 0.55 * (1 - u);
       if (r.life <= 0) {
         r.m.removeFromParent();
+        r.m.geometry.dispose();
+        (r.m.material as THREE.MeshBasicMaterial).dispose();
         this.rings.splice(i, 1);
       }
     }

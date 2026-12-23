@@ -1099,3 +1099,69 @@ body.short .lineup .teams {
   font-variant-numeric: tabular-nums;
   font-weight: 700;
 }
+
+/* Objective and scores share one line below the clock, free of the thumb zones. */
+#hud .point:not([hidden]) {
+  display: flex;
+  align-items: center;
+  position: absolute;
+  left: 50%;
+  top: calc(80px + var(--sat));
+  transform: translateX(-50%);
+  background: #161829f5;
+  border-radius: 16px;
+  box-shadow: 0 2px 6px #0004;
+  padding: 3px;
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-align: center;
+}
+#hud .point b {
+  min-width: 10em;
+  padding: 0 6px;
+}
+#hud .point .score {
+  padding: 3px 6px;
+  min-width: 3.1em;
+  border-radius: 13px;
+  color: white;
+  text-shadow: 0 1px 3px #000b;
+}
+#hud .point .a { background: var(--a); }
+#hud .point .b { background: var(--b); }
+#hud .point i {
+  position: absolute;
+  left: 24%;
+  bottom: 1px;
+  height: 3px;
+  width: 52%;
+  border-radius: 2px;
+  background: var(--point-color);
+  transform: scaleX(var(--progress));
+  transform-origin: left;
+}
+#hud.control .shield { top: calc(128px + var(--sat)); }
+body.short #hud .point:not([hidden]), body.touch #hud .point:not([hidden]) {
+  top: calc(52px + var(--sat));
+  font-size: 13px;
+}
+body.short #hud.control .shield, body.touch #hud.control .shield {
+  top: calc(89px + var(--sat));
+}
+.lineup .rules {
+  margin: 0 0 10px;
+}
+.lineup .rules + p.small {
+  margin: 0 0 10px;
+}
+.result-mode {
+  text-align: center;
+  font-size: 15px;
+  color: #444a63;
+  font-weight: 700;
+}
+.result-bar div {
+  min-width: 4em;
+  text-shadow: 0 1px 3px #0009;
+}

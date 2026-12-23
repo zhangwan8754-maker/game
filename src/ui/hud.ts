@@ -1,5 +1,6 @@
 /** The match HUD (DOM over the canvas). */
 import type { Team } from "../config";
+import { canContest, insidePoint, POINT_RADIUS, type PointState } from "../game/control";
 import type { Player, World } from "../game/world";
 
 const hex = (c: number) => "#" + c.toString(16).padStart(6, "0");
@@ -21,6 +22,10 @@ export class Hud {
   private readonly cross: HTMLElement;
   private readonly banner: HTMLElement;
   private readonly net: HTMLElement;
+  private readonly point: HTMLElement;
+  private readonly pointText: HTMLElement;
+  private readonly scoreA: HTMLElement;
+  private readonly scoreB: HTMLElement;
   private readonly bar: HTMLElement;
   private readonly barA: HTMLElement;
   private readonly barB: HTMLElement;
@@ -38,6 +43,9 @@ export class Hud {
     this.root.id = "hud";
     this.root.innerHTML = `
       <div class="top"><div class="heads l"></div><div class="clock">3:00</div><div class="heads r"></div></div>
+      <div class="point" hidden>
+        <span class="score a">A 0</span><b></b><span class="score b">0 B</span><i></i>
+      </div>
       <div class="bar"><div class="a"></div><div class="b"></div></div>
       <div class="cross"><i></i><i></i><i></i><i></i><b></b></div>
       <div class="ink"><div class="fill"></div><span>墨水</span></div>
@@ -66,6 +74,10 @@ export class Hud {
     this.cross = $(".cross");
     this.banner = $(".banner");
     this.net = $(".net");
+    this.point = $(".point");
+    this.pointText = $(".point b");
+    this.scoreA = $(".point .a");
+    this.scoreB = $(".point .b");
     this.bar = $(".bar");
     this.barA = $(".bar .a");
     this.barB = $(".bar .b");
@@ -85,6 +97,9 @@ export class Hud {
 
   /** Team 0 on the left for everyone; our team's heads get a ring. */
   roster(world: World): void {
+    this.point.hidden = !world.point;
+    this.root.classList.toggle("control", !!world.point);
+    this.mapT = 0;
     this.headsL.innerHTML = "";
     this.headsR.innerHTML = "";
     this.heads.length = 0;
@@ -141,11 +156,14 @@ export class Hud {
       h.classList.toggle("dead", !!p?.dead);
       h.classList.toggle("sp", !!p && p.special >= p.w.special);
     }
-    const [a, b] = world.paint.coverage();
-    this.bar.classList.toggle("off", !showBar);
-    const tot = a + b || 1;
-    this.barA.style.width = `${(a / tot) * 100}%`;
-    this.barB.style.width = `${(b / tot) * 100}%`;
+    this.bar.classList.toggle("off", !showBar || !!world.point);
+    if (world.point) this.updatePoint(world.point, me);
+    else if (showBar) {
+      const [a, b] = world.paint.coverage();
+      const tot = a + b || 1;
+      this.barA.style.width = `${(a / tot) * 100}%`;
+      this.barB.style.width = `${(b / tot) * 100}%`;
+    }
     this.hitT -= dt;
     this.cross.classList.toggle("hit", this.hitT > 0);
     if (me) {
@@ -155,7 +173,7 @@ export class Hud {
       this.spec.style.setProperty("--k", String(k));
       this.spec.classList.toggle("full", k >= 1);
       this.specTxt.textContent = k >= 1 ? "就绪" : `${Math.floor(k * 100)}%`;
-      this.turf.innerHTML = `${Math.floor(me.turf)}<small>点</small>`;
+      this.turf.innerHTML = world.point ? `<small>在点</small> ${Math.floor(me.pointTenths / 10)}s` : `${Math.floor(me.turf)}<small>点</small>`;
       this.cross.classList.toggle("charge", me.charge > 0);
       this.cross.style.setProperty("--c", String(me.charge));
       this.shield.hidden = me.dead || me.shieldT <= 0;
@@ -170,6 +188,27 @@ export class Hud {
       this.mapT = 0.25;
       this.drawMap(world, me);
     }
+  }
+
+  private updatePoint(point: PointState, me: Player | undefined): void {
+    this.scoreA.textContent = "A " + point.scores[0];
+    this.scoreB.textContent = point.scores[1] + " B";
+    const team = point.taking ?? point.owner;
+    const side = team === 0 ? "A" : "B";
+    const color = point.contested ? "#ffdb67" : team === null ? "#fff" : hex(this.colors[team]);
+    let status = point.owner === null ? "中立" : side + " 队无人守点";
+    if (point.contested) status = "争夺中 · 暂停";
+    else if (point.taking !== null) status = `${side} 占领 ${Math.floor(point.progress * 100 + 1e-9)}%`;
+    else if (point.occupied) status = side + " 队得分";
+    if (me && !me.dead) {
+      const d = Math.hypot(me.pos.x, me.pos.z);
+      if (!insidePoint(me.pos.x, me.pos.z)) status += " · " + Math.ceil(d - POINT_RADIUS) + "m";
+      else if (!canContest(me)) status = me.shieldT > 0 ? "无敌中 · 不计入" : "浮出后可占点";
+      else status = "◆ " + status;
+    }
+    this.pointText.textContent = status;
+    this.point.style.setProperty("--point-color", color);
+    this.point.style.setProperty("--progress", String(point.taking !== null ? point.progress : 1));
   }
 
   private drawMap(world: World, me: Player | undefined): void {
@@ -202,6 +241,19 @@ export class Hud {
         img.data[k + 3] = 255;
       }
     g.putImageData(img, 0, 0);
+    if (world.point) {
+      const cp = world.point;
+      const team = cp.taking ?? cp.owner;
+      g.beginPath();
+      g.ellipse(W / 2, H / 2, W * POINT_RADIUS / (2 * a.def.halfX), H * POINT_RADIUS / (2 * a.def.halfZ), 0, 0, Math.PI * 2);
+      g.lineWidth = 7;
+      g.strokeStyle = "#141625";
+      g.stroke();
+      g.lineWidth = 4;
+      g.strokeStyle = cp.contested ? "#ffdb67" : team === null ? "#fff" : hex(this.colors[team]);
+      g.stroke();
+      g.lineWidth = 1;
+    }
     for (const p of world.players.values()) {
       if (p.dead || !me || p.team !== me.team) continue;
       let u = (p.pos.x + a.def.halfX) / (a.def.halfX * 2);

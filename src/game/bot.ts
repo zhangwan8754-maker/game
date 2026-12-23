@@ -7,6 +7,7 @@
 import { BEAM, BOMB, BOT_SKILL, type BotSkill, MOVE, SHOT, SPECIAL } from "../config";
 import type { Arena } from "../world/map";
 import { hashRng } from "../world/paint";
+import { canContest, insidePoint, POINT_RADIUS } from "./control";
 import { AimTrack, ENGAGE, footwork, holdTrigger } from "./combat";
 import type { Player, World } from "./world";
 
@@ -37,11 +38,11 @@ export class NavGrid {
   }
 
   /** Can walk (or drop) from a to b: up by no more than a step, down any amount. */
-  private pass(a: number, b: number): boolean {
-    return this.h[b] - this.h[a] <= MOVE.stepUp + 0.05;
+  private pass(a: number, b: number, rise: number): boolean {
+    return this.h[b] - this.h[a] <= rise;
   }
 
-  path(fx: number, fz: number, tx: number, tz: number, maxNodes = 4000): [number, number][] | null {
+  path(fx: number, fz: number, tx: number, tz: number, maxNodes = 4000, rise = MOVE.stepUp + 0.05): [number, number][] | null {
     const [si, sj] = this.cell(fx, fz);
     const [ti, tj] = this.cell(tx, tz);
     const W = this.w;
@@ -89,9 +90,9 @@ export class NavGrid {
           const nj = cj + dj;
           if (ni < 0 || nj < 0 || ni >= W || nj >= this.d) continue;
           const n = nj * W + ni;
-          if (!this.pass(cur, n)) continue;
+          if (!this.pass(cur, n, rise)) continue;
           // No corner cutting past walls.
-          if (di && dj && (!this.pass(cur, cj * W + ni) || !this.pass(cur, nj * W + ci))) continue;
+          if (di && dj && (!this.pass(cur, cj * W + ni, rise) || !this.pass(cur, nj * W + ci, rise))) continue;
           const cost = (g.get(cur) ?? 0) + (di && dj ? 1.414 : 1);
           if (cost < (g.get(n) ?? Infinity)) {
             g.set(n, cost);
@@ -179,6 +180,7 @@ export class BotBrain {
     let yaw = ml > 0.1 ? Math.atan2(mx, mz) : p.yaw;
     let pitch = -0.28;
 
+    const pathX = mx, pathZ = mz;
     const t = this.target;
     if (this.mode === "fight" && t && !t.dead) {
       const dx = t.pos.x - p.pos.x;
@@ -229,7 +231,7 @@ export class BotBrain {
             c.fire = this.skill === "legend"
               ? p.charge < 1 && !(t.hp <= BEAM.partialDamage && p.charge > 0.35 && d < 14)
               : !(p.charge >= 0.98 || (p.charge > 0.5 && d < 8));
-          } else if (w.kind === "roller") c.fire = d < 6;
+          } else if (w.kind === "roller") c.fire = this.skill === "legend" ? holdTrigger(p, t, d, dt) : d < 6;
           else c.fire = d < w.range + 2;
           if (d > 7 && d < 14 && p.ink > 75 && this.R() < S.bombs * dt * 0.8) c.bomb = true;
         }
@@ -272,6 +274,31 @@ export class BotBrain {
     const onOwn = world.paint.ownerAt(p.pos.x, p.pos.z) === p.team + 1;
     if (!c.fire && onOwn && ml > 2 && !(ultimate && p.charge > 0)) c.swim = true;
     else if (this.mode !== "refill") c.swim = false;
+    if (world.point && this.mode !== "refill") {
+      // Keep steering along the approach even while aiming. Once inside, let a teammate
+      // cover the edges but avoid strafing the last defender out of the circle.
+      const radius = Math.hypot(p.pos.x, p.pos.z);
+      // Save the slow first shot for contact instead of painting the approach in enemy range.
+      if (this.mode === "paint" && (w.blast || w.pellets) && radius < POINT_RADIUS + w.range) c.fire = false;
+      const supported = this.mode === "fight" && this.hasTeammateOnPoint(world);
+      if (!supported && ml > 0.1 && p.onGround && world.arena.height(gx, gz) > p.pos.y + MOVE.stepUp) c.jump = true;
+      if ((radius > POINT_RADIUS - 0.8 || world.point.contested && this.mode === "paint") && !supported && ml > 0.1) {
+        mx = pathX;
+        mz = pathZ;
+      } else if (radius > POINT_RADIUS - 1 && (radius <= POINT_RADIUS || ml <= 0.1) && !supported) {
+        mx = -p.pos.x / radius;
+        mz = -p.pos.z / radius;
+      }
+      if (radius <= POINT_RADIUS) {
+        c.swim = false;
+        if (this.mode === "paint" && ml <= 0.1) {
+          // Sweep the opposing entrance. Save ink instead of endlessly firing at the floor.
+          yaw = (p.team === 0 ? 0 : Math.PI) + Math.sin(world.clock * 1.5 + p.slot) * 0.7;
+          pitch = -0.14;
+          if (p.ink < 50 || w.kind === "roller" || world.clock % 3 > 1) c.fire = false;
+        }
+      }
+    }
     if (c.fire) c.swim = false;
     // Hold the special a while at most.
     if (p.special >= w.special) {
@@ -286,7 +313,7 @@ export class BotBrain {
         c.fire = false;
         c.swim = true;
       }
-      if (c.special || c.bomb) c.swim = false;
+      if (c.special || c.bomb || (world.point && this.mode !== "refill" && insidePoint(p.pos.x, p.pos.z))) c.swim = false;
       for (const b of world.bombs) {
         if (b.team === p.team || !b.landed) continue;
         const dx = p.pos.x - b.pos.x;
@@ -337,6 +364,7 @@ export class BotBrain {
       if (f < 0.98) continue;
       let score = S.focus ? d * 0.5 + q.hp * 0.12 : d;
       if (ultimate && d > p.w.range) score += 8;
+      if (world.point && canContest(q)) score -= 12;
       if (score < bd) {
         bd = score;
         best = q;
@@ -348,8 +376,9 @@ export class BotBrain {
     if (best && !needsInk) {
       if (this.target !== best) this.seenT = 0;
       this.target = best;
+      if (world.point) this.approachPoint(nav);
+      else this.path = [];
       this.mode = "fight";
-      this.path = [];
       return;
     }
     this.target = needsInk ? best : null;
@@ -362,9 +391,50 @@ export class BotBrain {
       return;
     }
     if (ultimate && this.mode === "refill") this.path = [];
+    if (world.point) {
+      this.approachPoint(nav, world.point.contested);
+      this.mode = "paint";
+      return;
+    }
     this.mode = "paint";
     if (this.path.length > 2) return;
     this.goTo(this.find(world, 26, (o) => o !== p.team + 1), nav);
+  }
+
+  private hasTeammateOnPoint(world: World): boolean {
+    for (const q of world.players.values()) {
+      if (q !== this.p && q.team === this.p.team && canContest(q)) return true;
+    }
+    return false;
+  }
+
+  private approachPoint(nav: NavGrid, search = false): void {
+    const p = this.p;
+    if (this.mode === "refill") this.path = [];
+    // A contested but unseen opponent is usually behind the central hill. Sweep the
+    // opposite half of the ring instead of both teams guarding opposite blind corners.
+    if (search && insidePoint(p.pos.x, p.pos.z)) {
+      if (this.path.length) return;
+      const sign = p.pos.z < 0 ? 1 : -1;
+      const x = p.slot === 0 ? 0 : p.slot === 1 ? 1.5 : -1.5;
+      this.path = nav.path(p.pos.x, p.pos.z, x, sign * 2, 4000, 1.15) ?? [];
+      return;
+    }
+    if (Math.hypot(p.pos.x, p.pos.z) < POINT_RADIUS - 1.2) {
+      this.path = [];
+      return;
+    }
+    if (this.path.length) return;
+    // Spread entries by seat. A nearer fallback covers tall platforms with side ramps.
+    const side = p.team === 0 ? 1 : -1;
+    const lane = [0, 3.5, -3.5][p.slot] * side;
+    // The canal banks are higher than a walking step. Allow jumps only on this route.
+    const high = nav.arena.height(lane, -2 * side) > 2;
+    const x = high ? lane * 1.35 : lane;
+    const z = high && lane === 0 ? -4.5 * side : -2 * side;
+    this.path = nav.path(p.pos.x, p.pos.z, x, z, 4000, 1.15)
+      ?? nav.path(p.pos.x, p.pos.z, 0, -2 * side, 4000, 1.15)
+      ?? [];
   }
 
   /** A good cell to head for: matching `want`, nearer is better, the far side a little better. */
