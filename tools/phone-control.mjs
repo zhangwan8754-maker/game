@@ -1,7 +1,7 @@
 // End-to-end mode selection, objective HUD, opposite turf lead, results and rematch.
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
-import { launchBrowser, phone, tapOn, PHONE } from "./phone-lib.mjs";
+import { launchBrowser, phone, tapOn } from "./phone-lib.mjs";
 
 mkdirSync("shots", { recursive: true });
 const browser = await launchBrowser();
@@ -11,7 +11,7 @@ try {
   const tap = (s) => tapOn(device, s);
   const shot = (s) => page.screenshot({ path: `shots/control-${s}.png` });
   const playing = () => page.waitForFunction(() => window.__ink.world?.state === "play", null, { timeout: 60000 });
-  await device.touch.tap(PHONE.width / 2, PHONE.height / 2);
+
   await tap("#vbots");
   const mode = "[data-group=mode]";
   assert.equal(await page.locator(mode + " .sel").getAttribute("data-v"), "turf");

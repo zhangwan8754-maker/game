@@ -1,0 +1,227 @@
+/* Tour console. Size against the game stage, which can itself be rotated on phones. */
+:root {
+  --lime: #d4fc4b;
+  --night: #171631;
+  --berry: #5642c8;
+  font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+}
+button, input.txt { font-family: inherit; }
+button:focus-visible { outline: 3px solid #ff8655; outline-offset: 3px; }
+.screen.clear {
+  background:
+    radial-gradient(ellipse at 75% 20%, #51438f57, transparent 60%),
+    linear-gradient(105deg,#11112af2,#171330cc);
+}
+.deck {
+  width: min(1050px, calc(var(--sw) - 8% - var(--sal) - var(--sar)));
+  height: min(610px, calc(var(--sh) - 9% - var(--sat) - var(--sab)));
+  display: flex;
+  flex-direction: column;
+  gap: clamp(10px, calc(var(--sh) * .035), 26px);
+  --unit: min(1.14px, calc(var(--sh) / 455), calc(var(--sw) / 860));
+  font-size: calc(17 * var(--unit));
+}
+.deck header, .deck aside, .deck-body, .deck button, .poster-text, .stops {
+  display: flex;
+}
+.deck header { gap: .6em; align-items: center; }
+.deck header strong {
+  font: italic 1000 2.25em/1 "Arial Black", Arial, sans-serif;
+  letter-spacing: -.085em;
+  transform: skewX(-6deg);
+  text-shadow: 0 .08em #090822;
+}
+.deck header strong span { color: var(--lime); }
+.tour-total { margin-left: auto; color: #e0defa; font-size: .9em; font-weight: 700; margin-right: .7em; }
+.deck button {
+  font-size: 1em;
+  line-height: 1.25;
+  align-items: center;
+  justify-content: center;
+  border-radius: .75em;
+  padding: .6em 1em;
+  background: #302c51;
+  box-shadow: none;
+  border: 1px solid #ffffff28;
+}
+.deck button:hover { border-color: #fff; }
+.deck-body { flex: 1; min-height: 0; gap: 1em; }
+.poster {
+  isolation: isolate;
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+  border-radius: 1.5em;
+  background:
+    radial-gradient(circle at 110% 108%, #ff8648 0 19%, transparent 19.3%),
+    radial-gradient(circle at 83% 96%, #ff8648 0 2%, transparent 2.2%),
+    radial-gradient(circle at 55% 60%, #ffffff21 1.1px, transparent 1.5px) 0 0 / 9px 9px,
+    linear-gradient(117deg, #43289a 15%, #684ce2 60%, #9877ff);
+  border: 1px solid #ffffff45;
+}
+.poster::before {
+  content: "";
+  position: absolute;
+  width: 60%;
+  height: 160%;
+  top: -24%;
+  left: -12%;
+  transform: rotate(10deg);
+  background: linear-gradient(90deg, #382183, #40228d99);
+  z-index: -1;
+}
+.arena-print {
+  position: absolute;
+  right: -3%;
+  top: 2%;
+  width: 55%;
+  height: 96%;
+  filter: drop-shadow(0 .55em .2em #1d133d59);
+  z-index: -1;
+  pointer-events: none;
+}
+.poster-text {
+  height: 100%;
+  box-sizing: border-box;
+  align-items: flex-start;
+  flex-direction: column;
+  justify-content: center;
+  padding: 1em 0 1em 1.6em;
+}
+.tour-tag { font-weight: 800; color: var(--lime); letter-spacing: .12em; }
+.poster h1 { font-size: 3.25em; font-weight: 1000; line-height: 1.15; margin: .14em 0 .18em; letter-spacing: -.05em; }
+.poster b { font-size: .95em; }
+.poster p { color: #f4efff; font-size: .95em; line-height: 1.55; margin: 1.15em 0; }
+.stops { gap: .35em; margin-bottom: 1em; }
+.deck .stops button { min-width: 2.6em; min-height: 2.55em; padding: .3em .5em; font-size: .94em; background: #241551a6; }
+.deck .stops button.won { color: var(--lime); }
+.deck .stops button[aria-pressed="true"] { background: white; color: var(--night); }
+.deck #run {
+  background: var(--lime);
+  color: var(--night);
+  font-size: 1.22em;
+  font-weight: 900;
+  justify-content: space-between;
+  width: 11em;
+  padding: .68em 1.05em;
+  box-shadow: 0 .22em #20203c;
+}
+.deck #run span { font-size: 1.35em; line-height: 1; }
+.deck aside { width: 29%; flex-direction: column; gap: .75em; }
+.deck aside button {
+  flex: 1;
+  border-radius: 1.25em;
+  padding: .6em 1.25em;
+  align-items: flex-start;
+  text-align: left;
+  flex-direction: column;
+  gap: .36em;
+  overflow: hidden;
+}
+.deck aside button b { font-size: 1.45em; font-weight: 850; }
+.deck aside button small { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; max-width: 100%; color: #d3cfee; }
+.deck #loadout { flex: 1.25; background: var(--paper); color: var(--night); }
+.deck #loadout small { color: #5b5677; }
+.deck #online { background: #ff8747; color: #21132e; }
+.deck #online small { color: #481e26; }
+.card {
+  box-sizing: border-box;
+  max-height: calc(var(--sh) - 24px);
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.card button.go { background: var(--lime); color: var(--night); }
+.card button.sel { background: var(--berry); }
+.card .code-big { color: var(--berry); }
+.card button.weapon {
+  font-weight: 500;
+  text-align: left;
+  line-height: 1.35;
+  color: var(--night);
+  box-shadow: none;
+}
+.card button.weapon.sel { background: #efeaff; border-color: var(--berry); }
+.weapon small { display: block; margin-top: 4px; color: var(--berry); font-size: .8em; font-weight: 700; }
+.card .actions { flex-wrap: nowrap; }
+.card .actions button { white-space: nowrap; }
+.recap .verdict { font-weight: 950; color: #302071; }
+.result-bar div { flex: 1; background-image: linear-gradient(#15122d40,#15122d65) !important; }
+.splits {
+  display: flex;
+  align-items: stretch;
+  overflow-x: auto;
+  font-size: 15px;
+  gap: 5px;
+  margin: 9px 0;
+  font-weight: 700;
+}
+.splits > * { white-space: nowrap; padding: 6px 10px; background: #eeeaf3; border-radius: 10px; }
+.splits div { flex: 1; text-align: center; }
+.splits small { display: block; font-size: .8em; color: #56526e; }
+.splits .ahead { background: #dbf4c5; }
+.splits .behind { background: #ffe2d2; }
+.stats td:first-child { white-space: nowrap; max-width: 10em; text-overflow: ellipsis; overflow: hidden; }
+body.short .splits { font-size: 13px; margin: 5px 0; }
+body.short .splits > * { padding: 4px 7px; }
+body.short .card.wide .actions button { padding: 9px 13px; }
+#hud .vitals, #hud .radio {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  background: #161529eb;
+  color: white;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  border-radius: 9px;
+  white-space: pre;
+}
+#hud .vitals { bottom: 42px; border-bottom: 3px solid var(--me); }
+#hud .vitals.danger { color: #ff9c87; border-color: #ff694e; }
+#hud .radio { top: calc(122px + var(--sat)); }
+#hud .radio.preview { color: #ffef92; }
+#hud.relay .shield { top: calc(161px + var(--sat)); }
+#hud.relay .point i { display: none; }
+#hud .point .score { background-image: linear-gradient(#13112e50,#13112e50); }
+body:is(.short,.touch) #hud .radio { top: calc(85px + var(--sat)); font-size: 12px; padding: 2px 8px; }
+body:is(.short,.touch) #hud.relay .shield { top: calc(110px + var(--sat)); font-size: 12px; }
+body.touch #hud .vitals { bottom: calc(9px + var(--sab)); font-size: 12px; }
+body.short #hud .keys { display: none; }
+body.short:not(.touch) #hud .vitals { bottom: 9px; font-size: 13px; }
+#touch .b-dash {
+  width: 62px;
+  height: 62px;
+  right: calc(225px + var(--sar));
+  bottom: calc(39px + var(--sab));
+  flex-direction: column;
+  background: #181530bc;
+}
+#touch .b-dash small { font-size: 11px; color: #e5e0f5; pointer-events: none; }
+#touch .b-dash.ready { border-color: var(--lime); color: var(--lime); }
+#pause {
+  pointer-events: auto;
+  position: absolute;
+  top: calc(14px + var(--sat));
+  left: calc(14px + var(--sal));
+  background: #181530ce;
+  padding: 0;
+  width: 40px;
+  height: 40px;
+  font-weight: 900;
+  font-size: 16px;
+  border: 2px solid white;
+}
+body.touch #pause { left: calc(84px + var(--sal)); }
+body.tiny .deck { width: calc(var(--sw) - 16px - var(--sal) - var(--sar)); height: calc(var(--sh) - 16px); }
+body.tiny .poster p { margin: .65em 0; }
+body.tiny .deck aside button { font-size: 1em; padding: .4em .8em; }
+body.tiny .deck aside button small { font-size: .93em; }
+body.tiny .deck header button { font-size: 1em; }
+body.tiny .arena-print { right: -2%; }
+body.tiny #touch .b-dash { right: calc(218px + var(--sar)); bottom: calc(50px + var(--sab)); width: 54px; height: 54px; }
+body.tiny #hud .feed { max-width: 25%; font-size: 11px; }
+body.tiny #hud .heads { gap: 2px; }
+body.tiny #hud .head { width: 21px; height: 21px; }
+body.tiny #hud .turf { top: calc(84px + var(--sat)); font-size: 13px; }
+body.tiny #touch .b-special { width: 60px; height: 60px; }
+body.tiny .deck .callsign { display: none; }

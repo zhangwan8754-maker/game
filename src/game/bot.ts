@@ -119,6 +119,7 @@ const PATCH_OFFSETS = [[-2, 0], [2, 0], [0, -2], [0, 2]];
 export class BotBrain {
   private readonly track = new AimTrack();
   private path: [number, number][] = [];
+  private goalX = 0;
   private mode: Mode = "paint";
   private thinkT = 0;
   private target: Player | null = null;
@@ -147,7 +148,7 @@ export class BotBrain {
     const c = p.c;
     const S = BOT_SKILL[this.skill];
     const ultimate = this.skill === "ultimate";
-    c.fire = c.bomb = c.special = c.jump = false;
+    c.dash = c.fire = c.bomb = c.special = c.jump = false;
     if (p.dead) {
       this.path = [];
       if (ultimate) {
@@ -157,6 +158,16 @@ export class BotBrain {
       }
       c.mx = c.mz = 0;
       return;
+    }
+    const relay = world.point?.relay;
+    // Send one winger ahead while the last teammate at the live zone stays to score.
+    const rotate = relay?.next != null && relay.left <= (ultimate ? 6 : 4) && p.slot === 1
+      && (!canContest(p, relay.x) || this.hasTeammateOnPoint(world));
+    const goal = rotate ? relay.next! : relay?.x ?? 0;
+    if (this.goalX !== goal) {
+      this.goalX = goal;
+      this.path = [];
+      this.thinkT = 0;
     }
     this.swimT -= dt;
     this.thinkT -= dt;
@@ -248,7 +259,8 @@ export class BotBrain {
           mz = z;
         }
       }
-      if (!own && this.path.length === 0 && !ultimate) c.fire = p.ink > 10;
+      // With no route to paint, idle regen is guaranteed. Holding a charged weapon here
+      // would prevent refilling forever while also never releasing the shot.
     } else {
       // Paint: ink the ground ahead as we go.
       if (ultimate && w.kind !== "roller") {
@@ -277,21 +289,30 @@ export class BotBrain {
     if (world.point && this.mode !== "refill") {
       // Keep steering along the approach even while aiming. Once inside, let a teammate
       // cover the edges but avoid strafing the last defender out of the circle.
-      const radius = Math.hypot(p.pos.x, p.pos.z);
+      const radius = Math.hypot(p.pos.x - this.goalX, p.pos.z);
       // Save the slow first shot for contact instead of painting the approach in enemy range.
       if (this.mode === "paint" && (w.blast || w.pellets) && radius < POINT_RADIUS + w.range) c.fire = false;
-      const supported = this.mode === "fight" && this.hasTeammateOnPoint(world);
+      const supported = !rotate && this.mode === "fight" && this.hasTeammateOnPoint(world);
       if (!supported && ml > 0.1 && p.onGround && world.arena.height(gx, gz) > p.pos.y + MOVE.stepUp) c.jump = true;
       if ((radius > POINT_RADIUS - 0.8 || world.point.contested && this.mode === "paint") && !supported && ml > 0.1) {
         mx = pathX;
         mz = pathZ;
       } else if (radius > POINT_RADIUS - 1 && (radius <= POINT_RADIUS || ml <= 0.1) && !supported) {
-        mx = -p.pos.x / radius;
+        mx = (this.goalX - p.pos.x) / radius;
         mz = -p.pos.z / radius;
       }
       if (radius <= POINT_RADIUS) {
         c.swim = false;
-        if (this.mode === "paint" && ml <= 0.1) {
+        if (relay && this.mode === "paint" && (rotate || world.point.owner !== p.team || relay.ink[p.team] < 560)) {
+          // Paint a fan across the zone. Rollers need to move even after reaching their seat.
+          yaw = Math.atan2(this.goalX - p.pos.x, -p.pos.z) + Math.sin(world.clock * 2.3 + p.slot * 3) * 1.1;
+          pitch = -0.37;
+          c.fire = w.kind !== "charge" || p.charge < 0.32;
+          if (w.kind === "roller" && ml <= 0.1) {
+            mx = Math.sin(yaw);
+            mz = Math.cos(yaw);
+          }
+        } else if (this.mode === "paint" && ml <= 0.1) {
           // Sweep the opposing entrance. Save ink instead of endlessly firing at the floor.
           yaw = (p.team === 0 ? 0 : Math.PI) + Math.sin(world.clock * 1.5 + p.slot) * 0.7;
           pitch = -0.14;
@@ -313,7 +334,7 @@ export class BotBrain {
         c.fire = false;
         c.swim = true;
       }
-      if (c.special || c.bomb || (world.point && this.mode !== "refill" && insidePoint(p.pos.x, p.pos.z))) c.swim = false;
+      if (c.special || c.bomb || (world.point && this.mode !== "refill" && insidePoint(p.pos.x, p.pos.z, this.goalX))) c.swim = false;
       for (const b of world.bombs) {
         if (b.team === p.team || !b.landed) continue;
         const dx = p.pos.x - b.pos.x;
@@ -325,6 +346,12 @@ export class BotBrain {
         c.jump = p.onGround && b.fuse < 0.45;
         break;
       }
+    }
+    // A prepared exit or entry costs the same ink and weapon downtime as a human dash.
+    if ((ultimate || this.skill === "legend") && onOwn && p.ink >= 48 && !p.dashCD && !p.charge && !c.special && !c.jump) {
+      const entry = relay && Math.hypot(p.pos.x - this.goalX, p.pos.z) > POINT_RADIUS + 3 && this.mode === "paint";
+      const dodge = this.mode === "fight" && p.hp < 55 && (!world.point || this.hasTeammateOnPoint(world));
+      c.dash = !!(entry || dodge) && Math.hypot(mx, mz) > 0.5;
     }
     // Stuck: hop.
     const moved = Math.hypot(p.pos.x - this.lastX, p.pos.z - this.lastZ);
@@ -364,7 +391,7 @@ export class BotBrain {
       if (f < 0.98) continue;
       let score = S.focus ? d * 0.5 + q.hp * 0.12 : d;
       if (ultimate && d > p.w.range) score += 8;
-      if (world.point && canContest(q)) score -= 12;
+      if (world.point && canContest(q, world.point.relay?.x)) score -= 12;
       if (score < bd) {
         bd = score;
         best = q;
@@ -392,7 +419,7 @@ export class BotBrain {
     }
     if (ultimate && this.mode === "refill") this.path = [];
     if (world.point) {
-      this.approachPoint(nav, world.point.contested);
+      this.approachPoint(nav, world.point.contested && !world.point.relay);
       this.mode = "paint";
       return;
     }
@@ -403,7 +430,7 @@ export class BotBrain {
 
   private hasTeammateOnPoint(world: World): boolean {
     for (const q of world.players.values()) {
-      if (q !== this.p && q.team === this.p.team && canContest(q)) return true;
+      if (q !== this.p && q.team === this.p.team && canContest(q, world.point?.relay?.x)) return true;
     }
     return false;
   }
@@ -420,20 +447,21 @@ export class BotBrain {
       this.path = nav.path(p.pos.x, p.pos.z, x, sign * 2, 4000, 1.15) ?? [];
       return;
     }
-    if (Math.hypot(p.pos.x, p.pos.z) < POINT_RADIUS - 1.2) {
+    if (Math.hypot(p.pos.x - this.goalX, p.pos.z) < POINT_RADIUS - 1.2) {
       this.path = [];
       return;
     }
     if (this.path.length) return;
     // Spread entries by seat. A nearer fallback covers tall platforms with side ramps.
     const side = p.team === 0 ? 1 : -1;
-    const lane = [0, 3.5, -3.5][p.slot] * side;
+    const lane = this.goalX + [0, 3.5, -3.5][p.slot] * side;
     // The canal banks are higher than a walking step. Allow jumps only on this route.
     const high = nav.arena.height(lane, -2 * side) > 2;
-    const x = high ? lane * 1.35 : lane;
-    const z = high && lane === 0 ? -4.5 * side : -2 * side;
+    const x = high ? this.goalX + (lane - this.goalX) * 1.35 : lane;
+    const z = high && lane === this.goalX ? -4.5 * side : -2 * side;
     this.path = nav.path(p.pos.x, p.pos.z, x, z, 4000, 1.15)
-      ?? nav.path(p.pos.x, p.pos.z, 0, -2 * side, 4000, 1.15)
+      ?? nav.path(p.pos.x, p.pos.z, this.goalX, -2 * side, 4000, 1.15)
+      ?? nav.path(p.pos.x, p.pos.z, this.goalX, 2 * side, 4000, 1.15)
       ?? [];
   }
 

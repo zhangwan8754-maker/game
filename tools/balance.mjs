@@ -7,7 +7,7 @@ const { Arena, MAPS } = await load("world/map");
 const { Player, World } = await load("game/world");
 const { BOT_SKILL, WEAPON_ORDER: weapons } = await load("config");
 const [mode = "turf", skill = "ultimate", size = "2", seed = "0"] = process.argv.slice(2);
-if (!["turf", "control"].includes(mode) || !["2", "3"].includes(size) || !Object.hasOwn(BOT_SKILL, skill) || !/^\d+$/.test(seed)) throw new Error("Use turf|control <skill> 2|3 [seed]");
+if (!["turf", "control", "relay"].includes(mode) || !["2", "3"].includes(size) || !Object.hasOwn(BOT_SKILL, skill) || !/^\d+$/.test(seed)) throw new Error("Use turf|control|relay <skill> 2|3 [seed]");
 const dt = 1 / 60;
 const stats = Object.fromEntries(weapons.map(w => [w, { wins: 0, games: 0, kills: 0, deaths: 0, turf: 0, margin: 0 }]));
 const maps = MAPS.map(def => {
@@ -43,9 +43,9 @@ for (let i = 0; i < weapons.length; i++) for (let j = i + 1; j < weapons.length;
       world.out.length = world.fx.length = 0;
     }
     // The pre-control baseline has no World.result(). Let this same runner measure it.
-    const scores = mode === "control" ? world.point.scores : world.paint.coverage();
+    const scores = mode !== "turf" ? world.point.scores : world.paint.coverage();
     const winner = world.result ? world.result().winner : scores[0] === scores[1] ? null : scores[0] > scores[1] ? 0 : 1;
-    const score = mode === "control" ? scores : scores.map(x => 100 * x);
+    const score = mode !== "turf" ? scores : scores.map(x => 100 * x);
     if (process.env.DETAIL) console.log(arena.def.name, ...score, ...brains.map(b => b.p.weapon + "/" + Math.floor(b.p.pointSeconds)));
     games++;
     if (winner === null) ties++;

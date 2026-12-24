@@ -10,8 +10,10 @@
  */
 import * as THREE from "three";
 import { BEAM, BOMB, HP, INK, MATCH, MOVE, SHOT, SPECIAL, type Team, WEAPONS, type WeaponDef, type WeaponId } from "../config";
-import { ControlPoint, type MatchMode } from "./control";
+import { ControlPoint, type MatchMode, type ScoringPoint } from "./control";
+import { PHASE, RelayPoint } from "./relay";
 import type { Arena } from "../world/map";
+import { moveDash } from "./dash";
 import { PaintGrid } from "../world/paint";
 
 export interface Controls {
@@ -20,6 +22,7 @@ export interface Controls {
   mz: number;
   yaw: number;
   pitch: number;
+  dash: boolean;
   jump: boolean;
   swim: boolean;
   fire: boolean;
@@ -27,7 +30,7 @@ export interface Controls {
   special: boolean;
 }
 
-export const NO_CONTROLS: Controls = { mx: 0, mz: 0, yaw: 0, pitch: 0, jump: false, swim: false, fire: false, bomb: false, special: false };
+export const NO_CONTROLS: Controls = { mx: 0, mz: 0, yaw: 0, pitch: 0, dash: false, jump: false, swim: false, fire: false, bomb: false, special: false };
 
 export class Player {
   readonly pos = new THREE.Vector3();
@@ -36,6 +39,11 @@ export class Player {
   pitch = 0;
   onGround = true;
   /** In blob form (holding swim). `submerged`: blob form in own ink (fast, hidden, refilling). */
+  dashing = false;
+  dashCD = 0;
+  dashT = 0;
+  dashX = 0;
+  dashZ = 0;
   swim = false;
   submerged = false;
   hp = HP.max;
@@ -166,7 +174,9 @@ export class World {
   /** Events to draw (sound, particles) this frame, on every machine. */
   readonly fx: GameEvent[] = [];
   state: MatchState = "lobby";
-  point: ControlPoint | null = null;
+  point: ScoringPoint | null = null;
+  /** Host checkpoints, sent once with the final snapshot. */
+  splits: [number, number][] = [];
   /** Seconds left in the match (or in the countdown). */
   clock: number = MATCH.seconds;
   seconds: number = MATCH.seconds;
@@ -203,6 +213,8 @@ export class World {
     p.dead = false;
     p.ink = INK.max;
     p.shieldT = p.respawnT = 0;
+    p.dashT = p.dashCD = p.hpDelay = p.inkDelay = 0;
+    p.dashing = p.c.dash = false;
     p.onGround = true;
     p.firing = p.rolling = false;
     p.fireCD = p.heldFor = p.rollHitT = 0;
@@ -215,7 +227,10 @@ export class World {
 
   /** A fresh match: clean turf, everyone home, scores zeroed. */
   reset(seconds: number, mode: MatchMode = "turf"): void {
-    this.point = mode === "control" ? new ControlPoint() : null;
+    this.point = mode === "relay" ? new RelayPoint(this.paint, this.authority) : mode === "control" ? new ControlPoint() : null;
+    this.splits = [];
+    this.out.length = this.fx.length = 0;
+    this.clock = seconds;
     this.paint.clear();
     this.shots.length = 0;
     this.bombs.length = 0;
@@ -303,17 +318,18 @@ export class World {
     const under = this.paint.ownerAt(p.pos.x, p.pos.z);
     const own = under === p.team + 1;
     const enemy = under !== 0 && !own;
-    p.swim = c.swim && p.specialT < 0 && !p.firing;
+    p.dashing = moveDash(p, this.paint, dt);
+    p.swim = !p.dashing && c.swim && p.specialT < 0 && !p.firing;
     p.submerged = p.swim && own && p.onGround;
     const speed = moveSpeed(p, enemy);
     const want = _v.set(c.mx, 0, c.mz);
     if (want.lengthSq() > 1) want.normalize();
     want.multiplyScalar(speed);
     const acc = p.onGround ? MOVE.accel : MOVE.airAccel;
-    const k = Math.min(1, acc * dt / Math.max(speed, 1));
+    const k = p.dashing ? 0 : Math.min(1, acc * dt / Math.max(speed, 1));
     p.vel.x += (want.x - p.vel.x) * k;
     p.vel.z += (want.z - p.vel.z) * k;
-    if (c.jump && p.onGround) {
+    if (!p.dashing && c.jump && p.onGround) {
       p.vel.y = p.submerged ? MOVE.swimJump : MOVE.jump;
       p.onGround = false;
     }
@@ -363,7 +379,7 @@ export class World {
     p.fireCD -= dt;
     p.firing = false;
     p.rolling = false;
-    if (p.dead || p.swim) {
+    if (p.dead || p.swim || p.dashing) {
       p.charge = 0;
       p.heldFor = 0;
       return;
@@ -719,7 +735,13 @@ export class World {
       }
     }
     // Resolve after damage and respawns. A splatted player cannot score on this tick.
-    if (this.state === "play") this.point?.step(this.players.values(), dt);
+    if (this.state === "play") {
+      const elapsed = this.seconds - this.clock;
+      this.point?.step(this.players.values(), dt, elapsed, this.seconds);
+      if (elapsed + dt + 1e-8 >= Math.min(this.seconds, (this.splits.length + 1) * PHASE) && this.splits.length < Math.ceil(this.seconds / PHASE)) {
+        this.splits.push([...this.result().scores]);
+      }
+    }
   }
 }
 

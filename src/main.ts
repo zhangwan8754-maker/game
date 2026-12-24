@@ -6,13 +6,21 @@
  */
 import * as THREE from "three";
 import "./style.css";
+import "./ui/arena.css";
+import { home } from "./ui/home";
+import { lineup, setupControls, startLabel, bindSetup } from "./ui/setup";
+import { advanceRound } from "./game/round";
+import { TOUR, readRecords, marginLabel, participated, record, tourSetup, tourRoster } from "./game/tour";
+import { MODE_NAME, report } from "./ui/report";
 import { Sfx } from "./audio";
-import { BOT_SKILL, type BotSkill, HP, MATCH, NET, PALETTES, type Team, WEAPONS, WEAPON_ORDER, type WeaponId } from "./config";
+import { HP, MATCH, NET, PALETTES, type Team, WEAPONS, WEAPON_ORDER, type WeaponId } from "./config";
 import { botCounts, canFit, humanCount, matchRoster, type MatchSetup, type RosterEntry } from "./game/roster";
-import { CAPTURE_SECONDS, type PointState } from "./game/control";
+import { CAPTURE_SECONDS } from "./game/control";
+import { dashStatus } from "./game/dash";
 import { BotBrain, NavGrid } from "./game/bot";
 import { aimDir, type GameEvent, Player, World } from "./game/world";
 import { BROKER_PARAM, ClientSession, HostSession, type Msg, randomCode } from "./net/session";
+import { applyMotion, motion, snapshot, applySnapshot, type Snapshot } from "./net/snapshot";
 import { Actors } from "./render/actors";
 import { disposeGroup } from "./render/dispose";
 import { escapeHtml, Hud } from "./ui/hud";
@@ -36,11 +44,12 @@ const store = {
       return d;
     }
   },
-  set(k: string, v: string): void {
+  set(k: string, v: string): boolean {
     try {
       localStorage.setItem("inkrush." + k, v);
+      return true;
     } catch {
-      /* storage blocked */
+      return false;
     }
   },
 };
@@ -127,18 +136,23 @@ const touch = new TouchControls(ui);
 touch.onTouch = () => sfx.start();
 /** The HUD and, on a phone, the on-screen controls. */
 function hudShow(on: boolean): void {
+  pauseButton.hidden = !on || role !== "offline";
   hud.show(on);
   touch.show(on && touchMode);
 }
 
 // ------------------------------------------------------------------ input
 
+let dashQueued = false;
+touch.onDash = () => { dashQueued = true; };
 const keys = new Set<string>();
 const mouse = { fire: false, bomb: false, dx: 0, dy: 0 };
 let pointerLocked = false;
 window.addEventListener("keydown", (e) => {
   if ((e.target as HTMLElement)?.tagName === "INPUT") return;
-  if (e.code === "Space" || e.code === "Tab") e.preventDefault();
+  if (current === "match" && (e.code === "Space" || e.code === "Tab")) e.preventDefault();
+  if (e.repeat) return;
+  if (e.code === "KeyF" && !e.repeat) dashQueued = true;
   keys.add(e.code);
   sfx.start();
   onKey(e.code);
@@ -146,12 +160,13 @@ window.addEventListener("keydown", (e) => {
 window.addEventListener("keyup", (e) => keys.delete(e.code));
 window.addEventListener("blur", () => {
   keys.clear();
+  dashQueued = false;
   mouse.fire = mouse.bomb = false;
   touch.reset();
 });
 canvas.addEventListener("mousedown", (e) => {
   sfx.start();
-  if (inMatch() && !pointerLocked && !touchMode) canvas.requestPointerLock?.();
+  if (current === "match" && !pointerLocked && !touchMode) canvas.requestPointerLock?.()?.catch(() => undefined);
   if (e.button === 0) mouse.fire = true;
   if (e.button === 2) mouse.bomb = true;
 });
@@ -185,7 +200,12 @@ let host: HostSession | null = null;
 let client: ClientSession | null = null;
 let myId = 0;
 let roster: RosterEntry[] = [];
-let setup: MatchSetup = { mode: "turf", map: 0, palette: 0, seconds: MATCH.seconds, skill: "fresh", teamSize: 2, bots: null };
+const records = readRecords(store.get("tour.v1", "[]"));
+let station = Number(store.get("station", "0"));
+if (!Number.isInteger(station) || !TOUR[station]) station = 0;
+let tourActive = false;
+const custom: MatchSetup = { mode: "turf", map: 0, palette: 0, seconds: MATCH.seconds, skill: "fresh", teamSize: 2, bots: null };
+let setup = custom;
 let lobbyCode = "";
 let lobbyStatus = "";
 const peerToId = new Map<string, number>();
@@ -243,12 +263,15 @@ function buildWorld(s: MatchSetup, entries: RosterEntry[], authority: boolean): 
   world.clock = MATCH.countdown;
   hud.roster(world);
   touch.reset();
+  dashQueued = false;
+  hud.reset();
   const m = me();
   if (m) {
     camYaw = m.yaw;
     camPitch = -0.12;
     ui.style.setProperty("--me", "#" + colors[m.team].toString(16).padStart(6, "0"));
   }
+  snapAcc = meAcc = 0;
   countdownShown = -1;
 }
 
@@ -262,8 +285,8 @@ function localRoster(): RosterEntry[] {
 
 function startHostMatch(): void {
   if (role === "client" || inMatch() || !canFit(roster, setup.teamSize)) return;
-  const full = matchRoster(roster, setup, ++botRound);
-  setup.palette = Math.floor(Math.random() * PALETTES.length);
+  const full = tourActive ? tourRoster(roster, TOUR[station]) : matchRoster(roster, setup, ++botRound);
+  if (!tourActive) setup.palette = Math.floor(Math.random() * PALETTES.length);
   buildWorld(setup, full, true);
   host?.closeDoor();
   host?.broadcast({ t: "start", setup, roster: full });
@@ -305,25 +328,9 @@ function hostMsg(peer: string, m: Msg): void {
   } else if (world && inMatch()) {
     const p = world.players.get(id);
     if (!p) return;
+    if (world.state !== "play") return;
     if (m.t === "me" && !p.dead) {
-      const a = m.p as number[];
-      p.from.copy(interpPos(p));
-      p.fromYaw = p.yaw;
-      p.pos.set(a[0], a[1], a[2]);
-      p.vel.set(a[3], a[4], a[5]);
-      p.yaw = a[6];
-      p.pitch = a[7];
-      const f = a[8];
-      p.swim = !!(f & 1);
-      p.submerged = !!(f & 2);
-      p.firing = !!(f & 4);
-      p.rolling = !!(f & 8);
-      p.onGround = !!(f & 16);
-      p.charge = a[9] ?? 0;
-      p.ink = a[10] ?? p.ink;
-      p.to.copy(p.pos);
-      p.toYaw = p.yaw;
-      p.lerpT = 0;
+      applyMotion(p, m.p as number[]);
     } else if (m.t === "ev" && !p.dead) {
       const e = m.e as GameEvent;
       const v = new THREE.Vector3();
@@ -374,29 +381,7 @@ function hostSnapshot(dt: number): void {
   snapAcc += dt;
   if (snapAcc < 1 / NET.snapHz) return;
   snapAcc = 0;
-  const r2 = (v: number) => Math.round(v * 100) / 100;
-  const point = world.point?.snapshot();
-  const P = [...world.players.values()].map((p) => [
-    p.id,
-    r2(p.pos.x),
-    r2(p.pos.y),
-    r2(p.pos.z),
-    r2(p.yaw),
-    r2(p.pitch),
-    (p.swim ? 1 : 0) | (p.submerged ? 2 : 0) | (p.dead ? 4 : 0) | (p.firing ? 8 : 0) | (p.onGround ? 16 : 0) | (p.rolling ? 32 : 0),
-    Math.round(p.hp),
-    Math.round(p.special * 10) / 10,
-    Math.round(p.turf),
-    p.kills,
-    p.deaths,
-    r2(p.respawnT),
-    r2(p.vel.x),
-    r2(p.vel.z),
-    Math.round(p.ink),
-    r2(p.shieldT),
-    ...(point ? [p.pointTenths] : []),
-  ]);
-  host.broadcast({ t: "snap", point, st: world.state, c: r2(world.clock), P, E: world.out.splice(0) });
+  host.broadcast({ ...snapshot(world) });
 }
 
 // ------------------------------------------------------------------ client
@@ -420,48 +405,9 @@ function clientMsg(m: Msg): void {
   } else if (m.t === "leaveSeat" && world) {
     releaseSeat(m.id as number, !!m.replace);
   } else if (m.t === "snap" && world) {
-    const st = m.st as World["state"];
-    world.clock = m.c as number;
-    if (world.point && m.point) Object.assign(world.point, m.point as PointState);
-    for (const e of m.E as GameEvent[]) onEvent(e, true);
-    for (const a of m.P as number[][]) {
-      const p = world.players.get(a[0]);
-      if (!p) continue;
-      const mine = p.id === myId;
-      p.hp = a[7];
-      p.special = a[8];
-      p.turf = a[9];
-      p.kills = a[10];
-      p.deaths = a[11];
-      p.respawnT = a[12];
-      p.shieldT = a[16];
-      if (world.point) p.pointSeconds = a[17] / 10;
-      const dead = !!(a[6] & 4);
-      if (mine) {
-        if (dead && !p.dead) p.dead = true;
-        continue;
-      }
-      p.dead = dead;
-      p.from.copy(interpPos(p));
-      p.fromYaw = interpYaw(p);
-      p.to.set(a[1], a[2], a[3]);
-      p.toYaw = a[4];
-      p.lerpT = 0;
-      p.pos.set(a[1], a[2], a[3]);
-      p.yaw = a[4];
-      p.pitch = a[5];
-      p.swim = !!(a[6] & 1);
-      p.submerged = !!(a[6] & 2);
-      p.firing = !!(a[6] & 8);
-      p.onGround = !!(a[6] & 16);
-      p.rolling = !!(a[6] & 32);
-      p.vel.set(a[13], 0, a[14]);
-      p.ink = a[15];
-    }
-    if (st !== world.state) {
-      world.state = st;
-      if (st === "results") showResults();
-    }
+    const finished = world.state === "results";
+    applySnapshot(world, m as unknown as Snapshot);
+    if (!finished && world.state === "results") showResults();
   }
 }
 
@@ -473,18 +419,10 @@ function clientSend(dt: number): void {
   meAcc += dt;
   if (meAcc < 1 / NET.inputHz) return;
   meAcc = 0;
-  const r2 = (v: number) => Math.round(v * 100) / 100;
-  const f = (p.swim ? 1 : 0) | (p.submerged ? 2 : 0) | (p.firing ? 4 : 0) | (p.rolling ? 8 : 0) | (p.onGround ? 16 : 0);
-  client.send({ t: "me", p: [r2(p.pos.x), r2(p.pos.y), r2(p.pos.z), r2(p.vel.x), r2(p.vel.y), r2(p.vel.z), r2(p.yaw), r2(p.pitch), f, r2(p.charge), Math.round(p.ink)] });
+  client.send({ t: "me", p: motion(p) });
 }
 
 // ------------------------------------------------------------------ events → feedback
-
-function onEvent(e: GameEvent, fromNet: boolean): void {
-  if (!world) return;
-  if (fromNet) world.apply(e);
-  // (Host events were applied when emitted; world.fx carries them to the drawing below.)
-}
 
 function drawEvents(): void {
   if (!world || !actors) return;
@@ -539,6 +477,8 @@ function localControls(p: Player): void {
   c.mx = fwdX * ay + fwdZ * ax;
   c.mz = fwdZ * ay - fwdX * ax;
   const playing = world?.state === "play";
+  c.dash = dashQueued && playing && !p.dead;
+  dashQueued = false;
   c.jump = (keys.has("Space") || touch.jump) && playing;
   c.swim = (keys.has("ShiftLeft") || keys.has("ShiftRight") || touch.swim) && !!playing;
   c.fire = (mouse.fire || touch.fire) && !!playing;
@@ -636,48 +576,19 @@ const STEP = 1 / 60;
 let acc = 0;
 let last = performance.now();
 let tAll = 0;
+let backdropFrame = 0;
 
 function fixedStep(dt: number): void {
-  if (!world || world.state === "results") return;
+  if (!world || current !== "match") return;
   const w = world;
   for (const p of w.players.values()) (prevPos.get(p.id) ?? prevPos.set(p.id, p.pos.clone()).get(p.id)!).copy(p.pos);
   const m = me();
   if (m) localControls(m);
   if (role !== "client") {
-    // Host / offline: the clock.
-    if (w.state === "countdown") {
-      w.clock -= dt;
-      if (w.clock <= 0) {
-        w.state = "play";
-        w.clock = w.seconds;
-      }
-    }
-    for (const [id, b] of brains) {
-      const p = w.players.get(id);
-      if (!p) continue;
-      if (w.state === "play") b.update(dt, w, nav!);
-      else p.c.mx = p.c.mz = 0;
-    }
-    for (const p of w.players.values()) {
-      if (p.remote) {
-        p.lerpT += dt * NET.inputHz;
-        continue;
-      }
-      if (w.state !== "play") p.c.fire = p.c.bomb = p.c.special = p.c.jump = false;
-      w.move(p, dt);
-      w.weapons(p, dt, (e) => w.emit(e));
-    }
-    w.step(dt);
-    // Send the final tick (including captures) before either side renders the results.
-    if (w.state === "play") {
-      w.clock -= dt;
-      if (w.clock < 1e-8) {
-        w.clock = 0;
-        w.state = "results";
-        hostSnapshot(1);
-        showResults();
-        return;
-      }
+    if (advanceRound(w, dt, brains, nav!)) {
+      hostSnapshot(1);
+      showResults();
+      return;
     }
     hostSnapshot(dt);
     // Offline nobody collects the outgoing events: drop them (they were applied already).
@@ -698,7 +609,7 @@ function fixedStep(dt: number): void {
 }
 
 function frame(now: number): void {
-  const dt = Math.min(0.1, (now - last) / 1000);
+  const dt = current === "pause" ? 0 : Math.max(0, Math.min(0.1, (now - last) / 1000));
   last = now;
   tAll += dt;
   acc += dt;
@@ -710,6 +621,11 @@ function frame(now: number): void {
   }
   if (n >= 8) acc = 0;
   const alpha = acc / STEP;
+  if (current === "pause" || current === "results") {
+    if (current === "results") resultsT += dt;
+    requestAnimationFrame(frame);
+    return;
+  }
   if (world && arenaView && actors) {
     const m = me();
     const renderPos = (p: Player) => {
@@ -724,19 +640,22 @@ function frame(now: number): void {
     world.paint.flush();
     arenaView.update(tAll, world.point, camera);
     actors.update(dt, world, m?.team ?? 0, camPos, tAll, (p) => ({ pos: renderPos(p), yaw: interpYaw(p) }));
-    hud.update(dt, world, m, world.state === "play" && world.clock < 60);
+    hud.update(dt, world, m, world.state === "play");
     if (m && touch.visible) {
       if (m.dead) touch.swim = false;
-      touch.update(m.special / m.w.special, m.swim);
+      touch.update(m.special / m.w.special, m.swim, dashStatus(m, world.paint));
     }
     countdownFeedback();
     const rtt = client ? `延迟 ${Math.round(client.rtt)} ms` : host ? `房主 · 已连接 ${host.conns.size} 人` : "";
     hud.netLine(rtt);
-    if (world.state === "results") {
-      resultsT += dt;
-    }
+
   } else {
-    // Menu backdrop: a slow orbit.
+    // The menu only needs a slow camera orbit. Save GPU time between draws.
+    if (now - backdropFrame < 1000 / 15) {
+      requestAnimationFrame(frame);
+      return;
+    }
+    backdropFrame = now;
     const a = tAll * 0.05;
     camera.position.set(Math.sin(a) * 50, 26, Math.cos(a) * 50);
     camera.lookAt(0, 0, 0);
@@ -763,8 +682,8 @@ function countdownFeedback(): void {
 
 // ------------------------------------------------------------------ screens
 
-type ScreenName = "title" | "menu" | "setup" | "online" | "lobby" | "match" | "results" | "help" | "error";
-let current: ScreenName = "title";
+type ScreenName = "settings" | "pause" | "loadout" | "menu" | "setup" | "online" | "lobby" | "match" | "results" | "help" | "error";
+let current: ScreenName = "menu";
 const screen = document.createElement("div");
 screen.className = "screen";
 ui.appendChild(screen);
@@ -795,28 +714,18 @@ const on = (s: string, f: () => void) => {
 };
 
 function onKey(code: string): void {
-  if (current === "title") return menu();
-  if (current === "results" && resultsT > 2.5 && (code === "Enter" || code === "Space")) afterResults();
-  if (code === "Escape" && (current === "help" || current === "setup" || current === "online")) menu();
+  if (code === "Escape" && role === "offline" && inMatch()) return togglePause();
+  if (current === "results" && document.activeElement?.tagName !== "BUTTON" && resultsT > 2.5 && (code === "Enter" || code === "Space")) afterResults();
+  if (code === "Escape" && (current === "help" || current === "settings" || current === "loadout" || current === "setup" || current === "online")) menu();
   if (code === "KeyM") sfx.muted = !sfx.muted;
 }
 
-function title(): void {
-  show(
-    "title",
-    `<div><div class="logo"><span>INK</span><span>RUSH</span><small>涂地对战 · 据点争夺</small></div>
-     <div class="press">${touchMode ? "点击屏幕开始" : "按任意键开始"}</div></div>`,
-    true,
-  );
-  screen.onclick = () => {
-    sfx.start();
-    if (touchMode) goFullscreen();
-    menu();
-  };
-}
-
-function weaponPicker(): string {
-  return `<div class="weapons">${WEAPON_ORDER.map((id) => `<div class="weapon ${id === settings.weapon ? "sel" : ""}" data-w="${id}"><b>${WEAPONS[id].name}</b><span>${WEAPONS[id].blurb}</span></div>`).join("")}</div>`;
+function weaponPicker(showBest = false): string {
+  return `<div class="weapons">${WEAPON_ORDER.map(id => {
+    const best = records[station][id];
+    const badge = showBest ? `<small>${(best ?? 0) > 0 ? "✓ " : ""}${marginLabel(best)}</small>` : "";
+    return `<button class="weapon ${id === settings.weapon ? "sel" : ""}" data-w="${id}"><b>${WEAPONS[id].name}</b><span>${WEAPONS[id].blurb}</span>${badge}</button>`;
+  }).join("")}</div>`;
 }
 function bindWeapons(after?: () => void): void {
   screen.querySelectorAll<HTMLElement>(".weapon").forEach((el) => {
@@ -831,19 +740,54 @@ function bindWeapons(after?: () => void): void {
 }
 
 function menu(): void {
-  screen.onclick = null;
+  tourActive = false;
+  show("menu", home(station, settings.name, settings.weapon, records), true);
+  for (const b of screen.querySelectorAll<HTMLButtonElement>("[data-stop]")) {
+    b.onclick = () => {
+      station = Number(b.dataset.stop);
+      store.set("station", String(station));
+      sfx.ui();
+      menu();
+    };
+  }
+  on("#run", startTour);
+  on("#settings", preferences);
+  on("#loadout", loadout);
+  on("#vbots", setupScreen);
+  on("#online", onlineScreen);
+  on("#help", help);
+}
+
+function startTour(): void {
+  role = "offline";
+  tourActive = true;
+  setup = tourSetup(TOUR[station]);
+  roster = localRoster();
+  myId = 0;
+  startHostMatch();
+}
+
+function loadout(): void {
+  const stop = TOUR[station];
+  show("loadout", `<div class="card wide">
+    <h1>${MAPS[stop.map].name} · 武器库</h1>
+    <p>${stop.tip} 队友用${WEAPONS[stop.ally].name}，对手用${stop.enemies.map(id => WEAPONS[id].name).join("和")}。</p>
+    ${weaponPicker(true)}
+    <p class="small">巡回每站每把武器首胜得一枚胜章。在点满 1 秒、击倒 1 人或累计涂地 20 点即可记分。最佳分差仅保存在此浏览器。</p>
+    <div class="row actions"><button class="go" id="run">开始挑战</button><button class="alt" id="back">返回</button></div>
+  </div>`);
+  bindWeapons();
+  on("#back", menu);
+  on("#run", startTour);
+}
+
+function preferences(): void {
   const sensKey = touchMode ? "tsens" : "sens";
   show(
-    "menu",
-    `<div class="card">
-      <div class="logo menu-logo"><span>INK</span><span>RUSH</span></div>
-      <button class="big go" id="online">和朋友联机 <small>2v2 / 3v3 · 最多 6 人</small></button>
-      <button class="big" id="vbots">和机器人练习 <small>单机 · 自选阵容</small></button>
-      <button class="big alt" id="help">怎么玩</button>
+    "settings",
+    `<div class="card"><h1>设置</h1>
       <h2>你的名字</h2>
       <div class="row"><input class="txt" id="name" maxlength="16" value="${escapeHtml(settings.name)}"/></div>
-      <h2>武器</h2>
-      ${weaponPicker()}
       <h2>${touchMode ? "触屏视角" : "鼠标"}</h2>
       <div class="row"><span class="small">灵敏度</span><input type="range" id="sens" min="0.3" max="2.5" step="0.05" value="${settings[sensKey]}"/> <span class="small" id="sensv">${settings[sensKey].toFixed(2)}×</span>
       <label class="small"><input type="checkbox" id="inv" ${settings.invert ? "checked" : ""}/> 上下反转</label>
@@ -851,9 +795,10 @@ function menu(): void {
       <h2>画质</h2>
       <div class="row" id="quality">${(Object.keys(QUALITY) as Quality[]).map((q) => `<button class="${q === settings.quality ? "sel" : "alt"}" data-q="${q}">${QUALITY[q].label}</button>`).join("")}</div>
       <p class="small">手机发烫或卡顿就选「流畅」。</p>
+      <div class="row actions"><button id="back">完成</button></div>
     </div>`,
   );
-  bindWeapons();
+  on("#back", menu);
   const name = $("#name") as HTMLInputElement;
   name.oninput = () => {
     settings.name = name.value.trim().slice(0, 16) || settings.name;
@@ -884,115 +829,21 @@ function menu(): void {
       screen.querySelectorAll("#quality button").forEach((x) => (x.className = x === b ? "sel" : "alt"));
     };
   });
-  on("#vbots", setupScreen);
-  on("#online", onlineScreen);
-  on("#help", help);
-}
-
-const SKILL_NAME: Record<BotSkill, string> = { chill: "休闲", fresh: "普通", fierce: "凶猛", legend: "地狱", ultimate: "终极" };
-
-function lineup(editable: boolean): string {
-  const counts = botCounts(roster, setup);
-  const team = (t: Team) => {
-    const players = roster.filter((e) => e.team === t);
-    const label = t === 0 ? "A 队" : "B 队";
-    const slots = Array.from({ length: setup.teamSize }, (_, i) => {
-      const r = players[i];
-      if (r) return `<div class="slot human ${r.id === myId ? "me" : ""}"><span>${escapeHtml(r.name)}</span><span>${WEAPONS[r.weapon].name}</span></div>`;
-      const filled = i < players.length + counts[t];
-      const content = filled ? "机器人" : "空位";
-      if (!editable) return `<div class="slot ${filled ? "bot" : "vacant"}">${content}</div>`;
-      const action = filled ? "移除" : "添加";
-      return `<button class="slot ${filled ? "bot" : "vacant"}" data-team="${t}" data-delta="${filled ? -1 : 1}" aria-label="${label}${action}机器人"><span>${content}</span><span>${filled ? "− 移除" : "＋ 添加人机"}</span></button>`;
-    });
-    return `<div class="team t${t}"><h3>${label} <small>${players.length + counts[t]} / ${setup.teamSize}</small></h3>${slots.join("")}</div>`;
-  };
-  const canShrink = canFit(roster, 2);
-  const mode = (size: 2 | 3) =>
-    `<button data-v="${size}" class="${setup.teamSize === size ? "sel" : "alt"}" ${!editable || (size === 2 && !canShrink) ? "disabled" : ""}>${size}v${size}</button>`;
-  const control = setup.mode === "control";
-  return `<div class="lineup">
-    <div class="row rules" data-group="mode">
-      <button class="${control ? "alt" : "sel"}" data-v="turf" ${editable ? "" : "disabled"}>涂地对战</button>
-      <button class="${control ? "sel" : "alt"}" data-v="control" ${editable ? "" : "disabled"}>据点争夺</button>
-    </div>
-    <p class="small">${control ? `独占中央圈 ${CAPTURE_SECONDS} 秒后，每秒得 1 分。双方在圈内或无人守点时暂停得分。潜伏和无敌不计入。` : "时间到时，涂地面积更大的队伍获胜。"}</p>
-    <div class="row">
-      <div class="row" data-group="teamSize">${mode(2)}${mode(3)}</div>
-      ${editable ? `<div class="row fill-controls"><button id="fill" class="${setup.bots ? "alt" : "sel"}">自动补满</button><button id="clear" class="${setup.bots && !counts[0] && !counts[1] ? "sel" : "alt"}">清空人机</button></div>`
-        : `<span class="small">房主设置 · ${setup.bots ? "手动安排" : "自动补满"}</span>`}
-    </div>
-    <div class="teams">${team(0)}${team(1)}</div>
-    <div class="small">${!canShrink ? "已有满员队伍，无法切回 2v2。" : editable ? "点席位增减人机，真人优先入队。空位可以留空。" : "房主可以调整模式和人机数量。"}</div>
-  </div>`;
-}
-
-function startLabel(): string {
-  const counts = botCounts(roster, setup);
-  const a = humanCount(roster, 0) + counts[0], b = humanCount(roster, 1) + counts[1];
-  return a && b ? `开始 · ${a}v${b}` : "自由练习";
-}
-
-function setupControls(editable: boolean): string {
-  const opt = (id: string, items: [string, string][], cur: string) =>
-    `<div class="row" data-group="${id}">${items.map(([v, l]) => `<button class="${v === cur ? "sel" : "alt"}" data-v="${v}" ${editable ? "" : "disabled"}>${l}</button>`).join("")}</div>`;
-  return `
-    <h2>地图</h2>${opt("map", MAPS.map((m, i) => [String(i), m.name]), String(setup.map))}
-    <p class="small">${MAPS[setup.map].blurb}</p>
-    <h2>机器人强度</h2>${opt("skill", (Object.keys(BOT_SKILL) as BotSkill[]).map((k) => [k, SKILL_NAME[k]]), setup.skill)}
-    ${setup.skill === "ultimate" ? '<p class="small">终极机器人会预判变向、闪避来弹。纯人机队依次配备蓄力狙、速射枪和加特林。</p>' : ""}
-    <h2>时长</h2>${opt("seconds", [["90", "90 秒"], ["180", "3 分钟"], ["300", "5 分钟"]], String(setup.seconds))}`;
-}
-function bindSetup(after: () => void): void {
-  on("#fill", () => {
-    setup.bots = null;
-    after();
-  });
-  on("#clear", () => {
-    setup.bots = [0, 0];
-    after();
-  });
-  screen.querySelectorAll<HTMLButtonElement>("[data-delta]").forEach((button) => {
-    button.onclick = () => {
-      const t = Number(button.dataset.team) as Team;
-      setup.bots = botCounts(roster, setup);
-      setup.bots[t] += Number(button.dataset.delta);
-      sfx.ui();
-      after();
-    };
-  });
-  screen.querySelectorAll<HTMLElement>("[data-group]").forEach((g) => {
-    g.querySelectorAll<HTMLButtonElement>("button").forEach((b) => {
-      b.onclick = () => {
-        const k = g.dataset.group!;
-        const v = b.dataset.v!;
-        if (k === "mode") setup.mode = v === "control" ? "control" : "turf";
-        else if (k === "teamSize") {
-          if (!canFit(roster, +v)) return;
-          setup.teamSize = v === "3" ? 3 : 2;
-          if (setup.bots) setup.bots = botCounts(roster, setup);
-        } else if (k === "map") setup.map = +v;
-        else if (k === "skill") setup.skill = v as BotSkill;
-        else setup.seconds = +v;
-        sfx.ui();
-        after();
-      };
-    });
-  });
 }
 
 function setupScreen(): void {
+  setup = custom;
   myId = 0;
   roster = localRoster();
   show(
     "setup",
-    `<div class="card wide"><h1>和机器人练习</h1>
-     ${lineup(true)}
-     ${setupControls(true)}
+    `<div class="card wide"><h1>自定义对战</h1>
+     ${lineup(setup, roster, myId, true)}
+     ${setupControls(setup, true)}
      <h2>武器</h2>${weaponPicker()}
-     <div class="row actions"><button class="go" id="start">${startLabel()}</button><button class="alt" id="back">返回</button></div></div>`,
+     <div class="row actions"><button class="go" id="start">${startLabel(setup, roster)}</button><button class="alt" id="back">返回</button></div></div>`,
   );
-  bindSetup(setupScreen);
+  bindSetup(screen, setup, roster, () => { sfx.ui(); setupScreen(); });
   bindWeapons(setupScreen);
   on("#back", menu);
   on("#start", () => {
@@ -1017,7 +868,9 @@ function onlineScreen(): void {
   const code = $("#code") as HTMLInputElement;
   const join = () => {
     const v = code.value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-    if (v.length >= 4) joinLobby(v, () => showError("没有这个房间（可能已经关闭）。检查一下房间码。"));
+    if (v.length !== 5) { code.setCustomValidity("请输入 5 位房间码"); code.reportValidity(); return; }
+    code.setCustomValidity("");
+    joinLobby(v, () => showError("没有这个房间（可能已经关闭）。检查一下房间码。"));
   };
   on("#join", join);
   code.onkeydown = (e) => {
@@ -1035,6 +888,7 @@ function quickMatch(): void {
 }
 
 function hostLobby(code: string, quick: boolean, taken?: () => void): void {
+  setup = custom;
   role = "host";
   myId = 0;
   lobbyCode = quick ? "" : code;
@@ -1103,15 +957,15 @@ function renderLobby(): void {
     `<div class="card wide"><h1>${lobbyCode ? `房间 <span class="code-big">${lobbyCode}</span>` : "快速匹配"}</h1>
       ${link ? `<p>把链接发给朋友（点击复制），或者让他们在「加入」里输入房间码：</p><div class="link" id="link">${link}</div>${canShare ? `<div class="row" style="margin-top:8px"><button class="alt" id="share">分享链接…</button></div>` : ""}` : ""}
       <div class="status">${escapeHtml(lobbyStatus)}</div>
-      ${lineup(isHost)}
+      ${lineup(setup, roster, myId, isHost)}
       <div class="row" style="margin-top:10px"><button class="alt" id="swap" ${canSwap ? "" : "disabled"}>${canSwap ? "换队" : "对方队伍已满"}</button></div>
       <h2>武器</h2>${weaponPicker()}
-      ${setupControls(isHost)}
-      <div class="row actions">${isHost ? `<button class="go" id="start">${startLabel()}</button>` : `<span class="small">等房主开始</span>`}<button class="alt" id="leave">离开</button></div></div>`,
+      ${setupControls(setup, isHost)}
+      <div class="row actions">${isHost ? `<button class="go" id="start">${startLabel(setup, roster)}</button>` : `<span class="small">等房主开始</span>`}<button class="alt" id="leave">离开</button></div></div>`,
   );
   on("#leave", leaveOnline);
   on("#link", () => void copyText(link).then((ok) => ((lobbyStatus = ok ? "链接已复制，发给朋友吧" : "复制失败，长按链接手动复制"), renderLobby())));
-  on("#share", () => void navigator.share?.({ title: "INK RUSH", text: `来打一局${setup.mode === "control" ? "据点争夺" : "涂地对战"}！房间码 ${lobbyCode}`, url: link }).catch(() => undefined));
+  on("#share", () => void navigator.share?.({ title: "INK RUSH", text: `来打一局${MODE_NAME[setup.mode]}！房间码 ${lobbyCode}`, url: link }).catch(() => undefined));
   on("#swap", () => {
     if (isHost) {
       const r = roster.find((e) => e.id === myId)!;
@@ -1125,7 +979,7 @@ function renderLobby(): void {
     else client?.send({ t: "loadout", weapon: settings.weapon });
   });
   if (isHost) {
-    bindSetup(lobbyChanged);
+    bindSetup(screen, setup, roster, () => { sfx.ui(); lobbyChanged(); });
     on("#start", startHostMatch);
   }
 }
@@ -1154,11 +1008,13 @@ async function copyText(text: string): Promise<boolean> {
 }
 
 function leaveOnline(): void {
+  clearInput();
+  document.body.classList.remove("playing");
   host?.close();
   client?.close();
   host = null;
   client = null;
-  if (role === "client") setup = { ...setup, bots: null };
+  setup = custom;
   role = "offline";
   world = null;
   showBackdrop();
@@ -1178,6 +1034,7 @@ function shareLink(code: string): string {
 }
 
 function showError(msg: string): void {
+  document.body.classList.remove("playing");
   world = null;
   showBackdrop();
   hudShow(false);
@@ -1203,7 +1060,9 @@ function help(): void {
   show(
     "help",
     `<div class="card"><h1>怎么玩</h1>
-    <p>选择 2v2 或 3v3，空位可以留空或添加机器人。涂地对战按终局面积判胜。</p>
+    <p><b>轮转战线</b> · 看小地图实线圈，每 30 秒换区，提前 8 秒用虚线预告。圈内己方墨比敌墨多，且至少有一名队员在圈内，就能每秒得 1 分。双方同时进圈也按墨色判定，潜伏和复活无敌不算在场。左右按出生方向标注。</p>
+    <p><b>冲刺</b> · 在己方墨上按${touchMode ? "冲刺" : " F "}，沿移动方向突进 3 米，站定时朝前冲。耗墨 20，冷却 2 秒。冲刺会打断蓄力，期间无法攻击，仍会受伤。</p>
+    <p><b>涂地对战</b> · 按终局面积判胜。局中横条保留未涂区域。</p>
     <p><b>据点争夺</b> · 进入小地图中央的圆圈，独占 ${CAPTURE_SECONDS} 秒夺旗，此后留在圈内每秒得 1 分。多人不加速，双方在场时暂停占领和得分。无人时保留已占据点，未完成进度清零。潜入己方墨水和复活无敌期间都不算占点。时间到时分高者胜，同分平局。</p>
     <p>被击倒后回基地复活，前 ${HP.spawnShield} 秒无敌，脚下敌墨也不会造成伤害。</p>
     <div class="keys-list">${controls}</div>
@@ -1213,12 +1072,44 @@ function help(): void {
   on("#back", menu);
 }
 
+const pauseButton = document.createElement("button");
+pauseButton.id = "pause";
+pauseButton.setAttribute("aria-label", "暂停");
+pauseButton.textContent = "Ⅱ";
+pauseButton.hidden = true;
+pauseButton.onclick = togglePause;
+ui.appendChild(pauseButton);
+
+function clearInput(): void {
+  keys.clear();
+  mouse.fire = mouse.bomb = dashQueued = false;
+  mouse.dx = mouse.dy = 0;
+  touch.reset();
+}
+
+function togglePause(): void {
+  if (!world || role !== "offline" || !inMatch()) return;
+  if (current === "pause") return enterMatch();
+  clearInput();
+  hudShow(false);
+  document.exitPointerLock?.();
+  document.body.classList.remove("playing");
+  const info = tourActive ? TOUR[station].tip : "单机对战已暂停";
+  show("pause", `<div class="card"><h1>${MODE_NAME[setup.mode]} · 暂停</h1>
+    <p>${info}</p><div class="row"><button class="go" id="resume">继续</button><button id="retry">重新开始</button><button class="alt" id="quit">主菜单</button></div></div>`);
+  on("#resume", togglePause);
+  on("#retry", () => { world = null; startHostMatch(); });
+  on("#quit", leaveOnline);
+}
+
 function enterMatch(): void {
+  clearInput();
+  current = "match";
   hideScreen();
   hudShow(true);
   resultsT = 0;
   document.body.classList.add("playing");
-  if (!touchMode) canvas.requestPointerLock?.();
+  if (!touchMode) canvas.requestPointerLock?.()?.catch(() => undefined);
 }
 
 function showResults(): void {
@@ -1226,34 +1117,34 @@ function showResults(): void {
   document.body.classList.remove("playing");
   document.exitPointerLock?.();
   resultsT = 0;
-  const control = !!world.point;
-  const { scores: [a, b], winner } = world.result();
-  const m = me();
-  const myTeam = m?.team ?? 0;
-  const win = winner ?? 0;
-  const tie = winner === null;
-  const format = (value: number) => control ? value + " 分" : (value * 100).toFixed(1) + "%";
-  const verdict = tie ? "平局！" : win === myTeam ? "胜利！" : "失败…";
-  const rows = [...world.players.values()]
-    .sort((x, y) => x.team - y.team || (control ? y.pointTenths - x.pointTenths : y.turf - x.turf))
-    .map((p) => `<tr class="t${p.team} ${p.id === myId ? "me" : ""}"><td>${escapeHtml(p.name)}${p.bot ? " <span class='small'>机器人</span>" : ""}</td><td>${WEAPONS[p.weapon].name}</td><td>${Math.round(p.turf)}</td>${control ? `<td>${(p.pointTenths / 10).toFixed(1)}</td>` : ""}<td>${p.kills}</td><td>${p.deaths}</td></tr>`)
-    .join("");
   hudShow(false);
-  show(
-    "results",
-    `<div class="card wide"><div class="verdict" style="color:${tie ? "#444" : `var(--${win === 0 ? "a" : "b"})`}">${verdict}</div>
-      ${control ? '<div class="result-mode">据点争夺 · 最终积分</div>' : ""}
-      <div class="result-bar"><div class="a" id="ra">${format(a)}</div><div class="b" id="rb">${format(b)}</div></div>
-      <table class="stats"><tr><th>玩家</th><th>武器</th><th>涂地</th>${control ? "<th>在点秒数</th>" : ""}<th>击倒</th><th>被击倒</th></tr>${rows}</table>
-      <div class="row actions"><button class="go" id="again">${role === "offline" ? "再来一局" : "回到房间"}</button><button class="alt" id="menu">主菜单</button></div></div>`,
-  );
-  const tot = a + b;
-  if (tot > 0) requestAnimationFrame(() => {
-    ($("#ra") as HTMLElement).style.flexBasis = `${(a / tot) * 100}%`;
-    ($("#rb") as HTMLElement).style.flexBasis = `${(b / tot) * 100}%`;
-  });
+  clearInput();
+  const { scores: [a, b], winner } = world.result();
+  let personal = "";
+  const qualified = tourActive && participated(me()!);
+  if (tourActive && !qualified) personal = "未参战 · 不记成绩";
+  if (qualified) {
+    const best = records[station];
+    const weapon = settings.weapon;
+    const improved = record(best, weapon, a - b);
+    const saved = store.set("tour.v1", JSON.stringify(records));
+    personal = (improved ? "新纪录 " : "最佳分差 ") + marginLabel(best[weapon]) + (saved ? "" : "（仅本次）");
+  }
+  const next = qualified && winner === 0 && station + 1 < TOUR.length;
+  show("results", report(world, myId, role === "offline", personal, next));
   sfx.whistle();
   on("#again", afterResults);
+  on("#next", () => {
+    station++;
+    store.set("station", String(station));
+    startTour();
+  });
+  on("#change", () => {
+    const tour = tourActive;
+    leaveOnline();
+    if (tour) loadout();
+    else setupScreen();
+  });
   on("#menu", leaveOnline);
 }
 
@@ -1324,6 +1215,7 @@ const q = new URLSearchParams(location.search);
 if (q.get("room")) {
   menu();
   const code = q.get("room")!.toUpperCase();
-  joinLobby(code, () => showError("没有这个房间（可能已经关闭，或者房主的游戏版本和你的不一样，双方都刷新一下）。"));
-} else title();
+  if (!/^[A-Z0-9]{5}$/.test(code)) showError("房间码应为 5 位字母或数字。");
+  else joinLobby(code, () => showError("没有这个房间（可能已经关闭，或者房主的游戏版本和你的不一样，双方都刷新一下）。"));
+} else menu();
 requestAnimationFrame(frame);

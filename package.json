@@ -2,7 +2,7 @@
   "name": "ink-rush-2v2",
   "private": true,
   "version": "0.1.0",
-  "description": "手机横屏就能玩的 2v2 和 3v3 涂地对战和据点争夺，浏览器打开后可以用房间码联机。基于 hwkim3330/ink-rush（MIT）。",
+  "description": "手机和桌面浏览器上的五站轮转挑战、2v2 和 3v3 涂地与据点争夺，浏览器打开后可以用房间码联机。基于 hwkim3330/ink-rush（MIT）。",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -10,6 +10,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --port 5420 --strictPort",
     "typecheck": "tsc --noEmit",
+    "test:relay": "node tools/relay.mjs && node tools/relay-routes.mjs",
+    "test:phone-tour": "node tools/phone-tour.mjs",
     "test:bots": "node tools/bot-skill.mjs",
     "test:control": "node tools/control.mjs",
     "test:phone-control": "node tools/phone-control.mjs",
