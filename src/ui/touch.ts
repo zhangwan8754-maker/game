@@ -40,10 +40,13 @@ export class TouchControls {
   special = false;
   /** Swim is a toggle. */
   swim = false;
+  onDash: (() => void) | null = null;
   /** Called on every touch (unlocks audio). */
   onTouch: (() => void) | null = null;
 
   private readonly fingers = new Map<number, Finger>();
+  private readonly dash: HTMLElement;
+  private readonly dashLabel: HTMLElement;
   private readonly stick: HTMLElement;
   private readonly knob: HTMLElement;
   private readonly buttons = {} as Record<TouchButton, HTMLElement>;
@@ -56,12 +59,15 @@ export class TouchControls {
     this.root.className = "off";
     this.root.innerHTML = `
       <div class="stick rest"><i></i></div>
+      <div class="tb b-dash"><span>冲刺</span><small></small></div>
       <div class="tb b-special" data-b="special"><span>大招</span></div>
       <div class="tb b-jump" data-b="jump"><span>跳</span></div>
       <div class="tb b-bomb" data-b="bomb"><span>炸弹</span></div>
       <div class="tb b-swim" data-b="swim"><span>潜游</span></div>
       <div class="tb b-fire" data-b="fire"><span>开火</span></div>`;
     parent.appendChild(this.root);
+    this.dash = this.root.querySelector<HTMLElement>(".b-dash")!;
+    this.dashLabel = this.dash.querySelector("small")!;
     this.stick = this.root.querySelector(".stick") as HTMLElement;
     this.knob = this.stick.querySelector("i") as HTMLElement;
     this.root.querySelectorAll<HTMLElement>("[data-b]").forEach((el) => (this.buttons[el.dataset.b as TouchButton] = el));
@@ -103,7 +109,9 @@ export class TouchControls {
   }
 
   /** Per frame: the special button's gauge, and swim's state (the game may have ended it). */
-  update(specialK: number, swimming: boolean): void {
+  update(specialK: number, swimming: boolean, status: string): void {
+    this.dash.classList.toggle("ready", !status);
+    if (this.dashLabel.textContent !== status) this.dashLabel.textContent = status;
     const sp = this.buttons.special;
     sp.style.setProperty("--k", String(Math.min(1, specialK)));
     sp.classList.toggle("ready", specialK >= 1);
@@ -117,6 +125,10 @@ export class TouchControls {
       this.root.setPointerCapture(e.pointerId);
     } catch {
       /* a synthetic pointer */
+    }
+    if ((e.target as HTMLElement).closest(".b-dash")) {
+      this.onDash?.();
+      return;
     }
     const [sx, sy] = toStage(e.clientX, e.clientY);
     const el = (e.target as HTMLElement).closest<HTMLElement>("[data-b]");

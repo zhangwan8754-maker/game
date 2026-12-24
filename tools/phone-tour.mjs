@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import { mkdirSync } from "node:fs";
+import { centre, launchBrowser, phone, tapOn } from "./phone-lib.mjs";
+
+const url = process.argv[2] ?? "http://127.0.0.1:5420/";
+mkdirSync("shots", { recursive: true });
+const browser = await launchBrowser();
+try {
+  const d = await phone(browser, url);
+  const { page } = d;
+  const tap = s => tapOn(d, s);
+  const shot = name => page.screenshot({ path: "shots/tour-" + name + ".png" });
+  const play = () => page.waitForFunction(() => window.__ink.world?.state === "play");
+  const lineup = () => page.evaluate(() => [...window.__ink.world.players.values()].map(p => p.weapon));
+  await shot("home");
+  await tap("[data-stop='4']");
+  await tap("#loadout");
+  await shot("weapons");
+  await tap("[data-w='brush']");
+  await tap("#back");
+  await tap("[data-stop='0']");
+  await tap("#run");
+  await play();
+  const first = await lineup();
+  assert.deepEqual(first, ["brush", "blaster", "scatter", "blaster"]);
+  await shot("live");
+  await tap("#pause");
+  await page.waitForSelector("#resume");
+  const clock = () => page.evaluate(() => window.__ink.world.clock);
+  const paused = await clock();
+  await page.waitForTimeout(400);
+  assert.equal(await clock(), paused);
+  await tap("#resume");
+  await page.evaluate(() => {
+    const w = window.__ink.world, p = w.players.get(0);
+    w.paint.splat(p.pos.x, p.pos.z, 2, 0, 13);
+    w.clock = 67;
+  });
+  await page.waitForSelector("#touch .b-dash.ready");
+  const fire = await centre(page, "#touch .b-dash");
+  await d.touch.tap(...fire);
+  await page.waitForFunction(() => window.__ink.world.players.get(0).dashCD > 0);
+  await page.waitForSelector(".radio.preview");
+  await shot("preview");
+  await page.evaluate(() => { window.__ink.world.clock = 60.05; });
+  await page.waitForFunction(() => window.__ink.world.point.relay.x < 0);
+  await shot("wing");
+  await page.evaluate(() => {
+    const w = window.__ink.world;
+    w.players.get(0).pointSeconds = 12;
+    w.splits = [[7, 2], [9, 13]];
+    w.point.scores = [25, 16];
+    w.clock = 0.08;
+  });
+  await page.waitForSelector(".verdict");
+  await shot("result");
+  assert.equal(await page.locator(".splits div").count(), 3);
+  assert.match(await page.innerText(".result-mode"), /新纪录/);
+  await tap("#again");
+  await play();
+  assert.deepEqual(await lineup(), first);
+  await tap("#pause");
+  await tap("#quit");
+  await tap("#vbots");
+  assert.equal(await page.getAttribute("[data-group=mode] .sel", "data-v"), "turf");
+  await shot("custom");
+  await tap("#back");
+  await page.reload();
+  await page.waitForSelector("#loadout");
+  assert.match(await page.innerText("#loadout"), /\+9/);
+  assert.deepEqual(d.errors, []);
+  console.log("PASS tour entry, loadout, pause, dash, rotation, PB, rematch and isolation");
+} finally {
+  await browser.close();
+}

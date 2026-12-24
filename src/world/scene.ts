@@ -18,6 +18,8 @@ export interface PaintUniforms {
   colorB: { value: THREE.Color };
   time: { value: number };
   zoneRadius: { value: number };
+  zoneX: { value: number };
+  nextX: { value: number };
   zoneColor: { value: THREE.Color };
 }
 
@@ -50,6 +52,8 @@ uniform vec3 colorA;
 uniform vec3 colorB;
 uniform float time;
 uniform float zoneRadius;
+uniform float zoneX;
+uniform float nextX;
 uniform vec3 zoneColor;
 float zoneGlow = 0.;
 float inkWet = 0.0;
@@ -76,10 +80,17 @@ ${NOISE}`,
     inkWet = w;
     // Paint the perimeter on the actual upward-facing surfaces, including stairs and ramps.
     if (zoneRadius > 0.0) {
-      float r = length(vPW.xz);
+      vec2 relative = vPW.xz - vec2(zoneX, 0.);
+      if (nextX < 90.) {
+        vec2 preview = vPW.xz - vec2(nextX, 0.);
+        float arc = step(0., sin(atan(preview.y, preview.x) * 18.));
+        float ring = 1. - smoothstep(.06, .14, abs(length(preview) - zoneRadius));
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1., .92, .42), arc * ring);
+      }
+      float r = length(relative);
       float line = abs(r - zoneRadius);
       float rim = 1.0 - smoothstep(0.09, 0.15, line);
-      float dash = step(0.33, sin(atan(vPW.z, vPW.x) * 32.0 + 0.65 * time));
+      float dash = step(0.33, sin(atan(relative.y, relative.x) * 32.0 + 0.65 * time));
       zoneGlow = rim + dash * (1.0 - smoothstep(0.04, 0.09, abs(r - zoneRadius + 0.38)));
       diffuseColor.rgb *= 0.3 + 0.7 * smoothstep(0.16, 0.26, line);
       diffuseColor.rgb = mix(diffuseColor.rgb, zoneColor, zoneGlow);
@@ -189,6 +200,8 @@ export class ArenaView {
       colorB: { value: new THREE.Color(colors[1]) },
       time: { value: 0 },
       zoneRadius: { value: 0 },
+      zoneX: { value: 0 },
+      nextX: { value: 100 },
       zoneColor: { value: new THREE.Color(0xffffff) },
     };
     const dusk = def.time === "dusk";
@@ -334,6 +347,9 @@ export class ArenaView {
   }
 
   update(t: number, point: PointState | null = null, camera?: THREE.Camera): void {
+    const x = point?.relay?.x ?? 0;
+    this.uniforms.zoneX.value = x;
+    this.uniforms.nextX.value = point?.relay?.next ?? 100;
     this.uniforms.zoneRadius.value = point ? POINT_RADIUS : 0;
     if (point) {
       if (!this.flag) {
@@ -343,11 +359,12 @@ export class ArenaView {
       }
       const team = point.taking ?? point.owner;
       const color = this.uniforms.zoneColor.value;
-      if (point.contested) color.set(0xffdb67);
+      if (point.contested && !point.relay) color.set(0xffdb67);
       else if (team === null) color.set(0xffffff);
       else color.copy(team === 0 ? this.uniforms.colorA.value : this.uniforms.colorB.value);
       this.flag.material.color.copy(color);
-      this.flag.position.y = this.arena.height(0, 0) + 3.35 + Math.sin(t * 2.8) * 0.12;
+      this.flag.position.x = x;
+      this.flag.position.y = this.arena.height(x, 0) + 3.35 + Math.sin(t * 2.8) * 0.12;
       if (camera) this.flag.quaternion.copy(camera.quaternion);
       this.flag.visible = true;
     } else if (this.flag) this.flag.visible = false;

@@ -30,8 +30,6 @@ async function run(upright) {
   check(`${tag}: detected as a touch device`, await page.evaluate(() => window.__ink.touchMode === true));
   const st = await page.evaluate(() => [document.body.classList.contains("rot"), getComputedStyle(document.getElementById("stage")).width, getComputedStyle(document.getElementById("stage")).height]);
   check(`${tag}: stage is landscape ${PHONE.width}x${PHONE.height}${upright ? ", turned" : ""}`, st[0] === upright && st[1] === `${PHONE.width}px` && st[2] === `${PHONE.height}px`, st.join(" "));
-  await page.screenshot({ path: `shots/phone-${tag}-0-title.png` });
-  await touch.tap(...S(PHONE.width / 2, PHONE.height / 2));
   await page.waitForSelector("#online");
   await page.screenshot({ path: `shots/phone-${tag}-1-menu.png` });
   await tapEl("#vbots");

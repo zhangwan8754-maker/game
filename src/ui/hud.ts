@@ -1,6 +1,8 @@
 /** The match HUD (DOM over the canvas). */
 import type { Team } from "../config";
 import { canContest, insidePoint, POINT_RADIUS, type PointState } from "../game/control";
+import { lane } from "../game/relay";
+import { dashStatus } from "../game/dash";
 import type { Player, World } from "../game/world";
 
 const hex = (c: number) => "#" + c.toString(16).padStart(6, "0");
@@ -15,6 +17,8 @@ export class Hud {
   private readonly inkBox: HTMLElement;
   private readonly spec: HTMLElement;
   private readonly specTxt: HTMLElement;
+  private readonly vitals: HTMLElement;
+  private readonly radio: HTMLElement;
   private readonly turf: HTMLElement;
   private readonly feed: HTMLElement;
   private readonly center: HTMLElement;
@@ -47,6 +51,8 @@ export class Hud {
         <span class="score a">A 0</span><b></b><span class="score b">0 B</span><i></i>
       </div>
       <div class="bar"><div class="a"></div><div class="b"></div></div>
+      <div class="radio" hidden></div>
+      <div class="vitals"></div>
       <div class="cross"><i></i><i></i><i></i><i></i><b></b></div>
       <div class="ink"><div class="fill"></div><span>墨水</span></div>
       <div class="spec"><div class="ring"></div><span>0%</span><em>Q</em></div>
@@ -67,6 +73,8 @@ export class Hud {
     this.inkBox = $(".ink");
     this.spec = $(".spec");
     this.specTxt = $(".spec span");
+    this.radio = $(".radio");
+    this.vitals = $(".vitals");
     this.turf = $(".turf");
     this.feed = $(".feed");
     this.center = $(".center");
@@ -85,6 +93,12 @@ export class Hud {
     this.mapCtx = this.map.getContext("2d")!;
   }
 
+  reset(): void {
+    this.hitT = 0;
+    this.feed.replaceChildren();
+    this.hideBanner();
+  }
+
   show(on: boolean): void {
     this.root.classList.toggle("off", !on);
   }
@@ -98,6 +112,8 @@ export class Hud {
   /** Team 0 on the left for everyone; our team's heads get a ring. */
   roster(world: World): void {
     this.point.hidden = !world.point;
+    this.radio.hidden = !world.point?.relay;
+    this.root.classList.toggle("relay", !!world.point?.relay);
     this.root.classList.toggle("control", !!world.point);
     this.mapT = 0;
     this.headsL.innerHTML = "";
@@ -144,7 +160,7 @@ export class Hud {
   }
 
   netLine(t: string): void {
-    this.net.textContent = t;
+    if (this.net.textContent !== t) this.net.textContent = t;
   }
 
   update(dt: number, world: World, me: Player | undefined, showBar: boolean): void {
@@ -160,20 +176,26 @@ export class Hud {
     if (world.point) this.updatePoint(world.point, me);
     else if (showBar) {
       const [a, b] = world.paint.coverage();
-      const tot = a + b || 1;
-      this.barA.style.width = `${(a / tot) * 100}%`;
-      this.barB.style.width = `${(b / tot) * 100}%`;
+      this.barA.style.width = `${a * 100}%`;
+      this.barB.style.width = `${b * 100}%`;
     }
     this.hitT -= dt;
     this.cross.classList.toggle("hit", this.hitT > 0);
     if (me) {
+      const hp = Math.ceil(me.hp);
+      const status = this.touch ? "" : "   /   F 冲刺 " + (dashStatus(me, world.paint) || "就绪");
+      const label = "HP " + hp + "   /   墨 " + Math.floor(me.ink) + status;
+      this.vitals.hidden = me.dead;
+      this.vitals.classList.toggle("danger", hp <= 40);
+      if (this.vitals.textContent !== label) this.vitals.textContent = label;
       this.inkFill.style.height = `${me.ink}%`;
       this.inkBox.classList.toggle("low", me.ink < 20);
       const k = Math.min(1, me.special / me.w.special);
       this.spec.style.setProperty("--k", String(k));
       this.spec.classList.toggle("full", k >= 1);
       this.specTxt.textContent = k >= 1 ? "就绪" : `${Math.floor(k * 100)}%`;
-      this.turf.innerHTML = world.point ? `<small>在点</small> ${Math.floor(me.pointTenths / 10)}s` : `${Math.floor(me.turf)}<small>点</small>`;
+      const turf = world.point ? `在点 ${Math.floor(me.pointTenths / 10)}s` : `${Math.floor(me.turf)} 点`;
+      if (this.turf.textContent !== turf) this.turf.textContent = turf;
       this.cross.classList.toggle("charge", me.charge > 0);
       this.cross.style.setProperty("--c", String(me.charge));
       this.shield.hidden = me.dead || me.shieldT <= 0;
@@ -193,6 +215,24 @@ export class Hud {
   private updatePoint(point: PointState, me: Player | undefined): void {
     this.scoreA.textContent = "A " + point.scores[0];
     this.scoreB.textContent = point.scores[1] + " B";
+    const r = point.relay;
+    if (r && me) {
+      const team = r.scoring;
+      const lead = point.owner;
+      const side = (t: number) => t === me.team ? "我方" : "敌方";
+      const inside = insidePoint(me.pos.x, me.pos.z, r.x);
+      const gap = Math.ceil(Math.hypot(me.pos.x - r.x, me.pos.z) - POINT_RADIUS);
+      const status = team !== null ? side(team) + "得分" : lead === null ? "平分 · 涂圈" : side(lead) + "缺人";
+      const where = !inside ? gap + "m" : me.dead ? "" : me.shieldT > 0 ? "无敌" : me.submerged ? "需浮出" : "在圈";
+      const next = r.next === null ? "" : " → " + lane(r.next, me.team) + "区";
+      this.pointText.textContent = lane(r.x, me.team) + "区 " + Math.max(1, r.left) + "s" + next + " · " + status;
+      const mine = me.team;
+      const ink = (t: number) => (r.ink[t] / 10).toFixed(1) + "%";
+      this.radio.textContent = "我方 " + (mine === 0 ? "A" : "B") + " " + ink(mine) + "   " + where + "   敌方 " + ink(1 - mine);
+      this.radio.classList.toggle("preview", r.next !== null);
+      this.point.style.setProperty("--point-color", lead === null ? "#fff" : hex(this.colors[lead]));
+      return;
+    }
     const team = point.taking ?? point.owner;
     const side = team === 0 ? "A" : "B";
     const color = point.contested ? "#ffdb67" : team === null ? "#fff" : hex(this.colors[team]);
@@ -223,8 +263,8 @@ export class Hud {
     const flip = me?.team === 1;
     for (let y = 0; y < H; y++)
       for (let x = 0; x < W; x++) {
-        let i = Math.floor((x / W) * a.w);
-        let j = Math.floor((1 - y / H) * a.d);
+        let i = a.w - 1 - Math.floor(((x + 0.5) / W) * a.w);
+        let j = a.d - 1 - Math.floor(((y + 0.5) / H) * a.d);
         if (flip) {
           i = a.w - 1 - i;
           j = a.d - 1 - j;
@@ -244,19 +284,34 @@ export class Hud {
     if (world.point) {
       const cp = world.point;
       const team = cp.taking ?? cp.owner;
-      g.beginPath();
-      g.ellipse(W / 2, H / 2, W * POINT_RADIUS / (2 * a.def.halfX), H * POINT_RADIUS / (2 * a.def.halfZ), 0, 0, Math.PI * 2);
+      const circle = (offset: number) => {
+        const cx = W / 2 + (flip ? 1 : -1) * offset * W / (2 * a.def.halfX);
+        g.beginPath();
+        g.ellipse(cx, H / 2, W * POINT_RADIUS / (2 * a.def.halfX), H * POINT_RADIUS / (2 * a.def.halfZ), 0, 0, Math.PI * 2);
+      };
+      if (cp.relay?.next != null) {
+        circle(cp.relay.next);
+        g.setLineDash([7, 5]);
+        g.lineWidth = 7;
+        g.strokeStyle = "#141625";
+        g.stroke();
+        g.lineWidth = 4;
+        g.strokeStyle = "#ffeb72";
+        g.stroke();
+        g.setLineDash([]);
+      }
+      circle(cp.relay?.x ?? 0);
       g.lineWidth = 7;
       g.strokeStyle = "#141625";
       g.stroke();
       g.lineWidth = 4;
-      g.strokeStyle = cp.contested ? "#ffdb67" : team === null ? "#fff" : hex(this.colors[team]);
+      g.strokeStyle = cp.contested && !cp.relay ? "#ffdb67" : team === null ? "#fff" : hex(this.colors[team]);
       g.stroke();
       g.lineWidth = 1;
     }
     for (const p of world.players.values()) {
       if (p.dead || !me || p.team !== me.team) continue;
-      let u = (p.pos.x + a.def.halfX) / (a.def.halfX * 2);
+      let u = 1 - (p.pos.x + a.def.halfX) / (a.def.halfX * 2);
       let v = 1 - (p.pos.z + a.def.halfZ) / (a.def.halfZ * 2);
       if (flip) {
         u = 1 - u;

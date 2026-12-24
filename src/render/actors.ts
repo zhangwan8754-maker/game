@@ -253,6 +253,8 @@ class Blot {
     const bob = p.onGround ? Math.abs(Math.sin(this.walk)) * 0.07 * Math.min(1, speed / 3) : 0;
     this.squash += ((p.onGround ? 1 : 0.9) - this.squash) * Math.min(1, dt * 10);
     this.body.position.y = bob;
+    this.body.rotation.x = p.dashing ? Math.cos(yaw) * p.vel.z * 0.025 + Math.sin(yaw) * p.vel.x * 0.025 : 0;
+    this.body.rotation.z = p.dashing ? (Math.sin(yaw) * p.vel.z - Math.cos(yaw) * p.vel.x) * 0.025 : 0;
     this.body.scale.set(1 / Math.sqrt(this.squash), this.squash, 1 / Math.sqrt(this.squash));
     this.feet[0].position.z = 0.05 + Math.sin(this.walk) * 0.12 * Math.min(1, speed / 3);
     this.feet[1].position.z = 0.05 - Math.sin(this.walk) * 0.12 * Math.min(1, speed / 3);

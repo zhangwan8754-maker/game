@@ -3,7 +3,7 @@
   --b: #3a5bff;
   --ink: #1b1d2a;
   --paper: #fffaf0;
-  font-family: "Fredoka", "Baloo 2", system-ui, sans-serif;
+  font-family: system-ui, sans-serif;
 }
 html,
 body {
@@ -69,38 +69,6 @@ body.playing #game {
 .screen.clear {
   background: none;
 }
-.logo {
-  font-weight: 700;
-  font-size: min(calc(var(--sw, 100vw) * 0.15), 150px);
-  line-height: 0.9;
-  letter-spacing: -0.02em;
-  text-align: center;
-  text-shadow:
-    0 6px 0 var(--ink),
-    0 14px 40px rgba(0, 0, 0, 0.45);
-}
-.logo span:nth-child(1) {
-  color: var(--a);
-}
-.logo span:nth-child(2) {
-  color: var(--b);
-}
-.logo small {
-  display: block;
-  font-size: 0.2em;
-  letter-spacing: 0.4em;
-  color: #fff;
-  text-shadow: 0 3px 0 var(--ink);
-  margin-top: 10px;
-}
-.press {
-  margin-top: 40px;
-  text-align: center;
-  font-size: 22px;
-  letter-spacing: 0.15em;
-  animation: pulse 1.6s ease-in-out infinite;
-  text-shadow: 0 2px 0 var(--ink);
-}
 @keyframes pulse {
   50% {
     opacity: 0.45;
@@ -144,7 +112,7 @@ body.playing #game {
   align-items: center;
 }
 button {
-  font: 600 18px "Fredoka", system-ui, sans-serif;
+  font: 600 18px system-ui, sans-serif;
   border: 0;
   border-radius: 999px;
   padding: 12px 22px;
@@ -174,23 +142,8 @@ button.sel {
   background: var(--b);
   color: #fff;
 }
-button.big {
-  width: 100%;
-  text-align: left;
-  font-size: 24px;
-  padding: 18px 26px;
-  margin: 6px 0;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-button.big small {
-  font-size: 14px;
-  opacity: 0.75;
-  font-weight: 500;
-}
 input.txt {
-  font: 600 20px "Fredoka", system-ui, sans-serif;
+  font: 600 20px system-ui, sans-serif;
   border: 3px solid var(--ink);
   border-radius: 14px;
   padding: 8px 12px;
@@ -694,9 +647,6 @@ body.touch .link {
 body.touch button:hover {
   transform: none;
 }
-.logo.menu-logo {
-  font-size: 64px;
-}
 
 /* ---------------------------------------------------------------- on-screen controls */
 #touch {
@@ -865,16 +815,6 @@ body.touch #hud .banner {
 
 /* ---------------------------------------------------------------- short (landscape phone) screens */
 /* Short stages (a landscape phone). */
-body.short .logo {
-  font-size: min(calc(var(--sw, 100vw) * 0.15), 150px, calc(var(--sh, 100vh) * 0.26));
-}
-body.short .logo.menu-logo {
-  font-size: 38px;
-}
-body.short .press {
-  margin-top: 18px;
-  font-size: 18px;
-}
 body.short .card {
   padding: 14px 18px;
   border-radius: 18px;
@@ -899,14 +839,6 @@ body.short button {
 body.short button.go {
   font-size: 18px;
   padding: 10px 24px;
-}
-body.short button.big {
-  font-size: 18px;
-  padding: 10px 18px;
-  margin: 4px 0;
-}
-body.short button.big small {
-  font-size: 12px;
 }
 body.short input.txt {
   font-size: 16px; /* iOS zooms into anything smaller */
@@ -972,9 +904,6 @@ body.short .card .actions {
   bottom: -14px;
   margin: 10px -18px -14px;
   padding: 8px 18px 10px;
-}
-.logo.menu-logo {
-  margin-bottom: 10px;
 }
 #hud .ink span {
   display: none;

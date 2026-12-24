@@ -1,13 +1,14 @@
 // Four or six emulated phones share one room and should agree on turf and results.
 // Needs a PeerJS broker the browsers can reach, e.g. a local one:
 //   npx peer --port 9000 --host 127.0.0.1
-//   node tools/phone-online.mjs "http://127.0.0.1:5420/?broker=ws://127.0.0.1:9000/" [seconds] [team size: 2 or 3] [turf|control]
+//   node tools/phone-online.mjs "http://127.0.0.1:5420/?broker=ws://127.0.0.1:9000/" [seconds] [team size: 2 or 3] [turf|control|relay]
 import { mkdirSync } from "node:fs";
-import { launchBrowser, phone, PHONE, tapOn } from "./phone-lib.mjs";
+import { launchBrowser, phone, tapOn } from "./phone-lib.mjs";
 
 const URL = process.argv[2] ?? "http://127.0.0.1:5420/?broker=ws://127.0.0.1:9000/";
 const SECS = +(process.argv[3] ?? 15);
 const SIZE = process.argv[4] === "3" ? 3 : 2;
+const relay = process.argv[5] === "relay";
 const control = process.argv[5] === "control";
 mkdirSync("shots", { recursive: true });
 const ok = [];
@@ -21,7 +22,7 @@ const browser = await launchBrowser();
 const WEAPONS = ["cannon", "scatter", "gatling", "brush"];
 if (SIZE === 3) WEAPONS.push("blaster", "ricochet");
 const H = await phone(browser, URL, { weapon: WEAPONS[0] });
-await H.touch.tap(PHONE.width / 2, PHONE.height / 2);
+
 await tapOn(H, "#online");
 await tapOn(H, "#create");
 await H.page.waitForFunction(() => document.querySelector(".status")?.textContent.includes("房间已开好"), null, { timeout: 30000 });
@@ -34,8 +35,8 @@ for (let k = 0; k < SIZE * 2 - 1; k++) G.push(await phone(browser, link, { weapo
 await H.page.waitForFunction(n => document.querySelectorAll(".slot.human").length === n, SIZE * 2, { timeout: 60000 });
 check(`all ${SIZE * 2} humans in the lobby`, true);
 if (SIZE === 3) check("protect occupied seats", await H.page.locator('[data-group=teamSize] [data-v="2"]').isDisabled());
-if (control) {
-  const selector = '[data-group=mode] [data-v="control"]';
+if (control || relay) {
+  const selector = `[data-group=mode] [data-v="${process.argv[5]}"]`;
   await tapOn(H, selector);
   await Promise.all(G.map(g => g.page.waitForSelector(selector + ".sel:disabled")));
   check("only the host sets the rule and all guests see it", true);
@@ -90,6 +91,28 @@ if (control) {
   await at(rival, 17);
 }
 
+if (relay) {
+  const waitAll = f => Promise.all(all.map(x => x.page.waitForFunction(f, null, { timeout: 60000 })));
+  const paint = async t => H.page.evaluate(t => {
+    const w = window.__ink.world;
+    w.emit({ k: "splat", x: 0, z: 0, r: 4 + t * 3, s: 42, by: t, t });
+  }, t);
+  // Keep both teams in the zone. Only a change of ink should flip scoring.
+  await Promise.all([H, G[0]].map((x, i) => x.page.evaluate(i => {
+    const w = window.__ink.world;
+    w.players.get(w.localId).pos.set(0, w.arena.height(0, i), i);
+  }, i)));
+  await waitAll(() => window.__ink.world.point.contested);
+  await paint(0);
+  await waitAll(() => window.__ink.world.point.scores[0] > 0);
+  await paint(1);
+  await waitAll(() => window.__ink.world.point.scores[1] > 0);
+  await H.page.evaluate(() => { window.__ink.world.clock = 151.5; });
+  await waitAll(() => window.__ink.world.point.relay.next < 0);
+  await waitAll(() => window.__ink.world.point.relay.x < 0);
+  check("ink retake, preview and zone rotation reach every phone", true);
+}
+
 // Everyone walks and fires (through the on-screen controls' state).
 await Promise.all(
   all.map((x, k) =>
@@ -136,8 +159,10 @@ check("every paint cell has the same owner", grids.every(grid => grid === grids[
 const res = await Promise.all(all.map((x) => x.page.evaluate(() => [document.querySelector(".verdict").textContent, document.querySelector("#ra").textContent, document.querySelector("#rb").textContent])));
 console.log(res.map((r, k) => `  phone ${k}: ${r.join(" ")}`).join("\n"));
 check("same result on every phone", res.every((r) => r[1] === res[0][1] && r[2] === res[0][2]));
-if (control) {
-  check("both teams scored control points", res[0].slice(1).every(v => /^[1-9]\d* 分$/.test(v)));
+if (control || relay) {
+  const splits = await Promise.all(all.map(x => x.page.evaluate(() => JSON.stringify(window.__ink.world.splits))));
+  check("identical round breakdown", splits.every(v => v === splits[0]));
+  check("both teams scored objective points", res[0].slice(1).every(v => /^[1-9]\d* 分$/.test(v)));
   const winners = await Promise.all(all.map(x => x.page.evaluate(() => {
     const w = window.__ink.world;
     const { winner } = w.result();
@@ -147,6 +172,15 @@ if (control) {
   const times = await Promise.all(all.map(x => x.page.locator(".stats tr td:nth-child(4)").allTextContents()));
   check("individual time matches the host", times.every(t => t.length === SIZE * 2 && t.join() === times[0].join()));
 }
+await Promise.all(all.map(x => tapOn(x, "#again")));
+await Promise.all(all.map(x => x.page.waitForSelector(".lineup")));
+await tapOn(H, "#start");
+await Promise.all(all.map(x => x.page.waitForFunction(() => window.__ink.world?.state === "play", null, { timeout: 60000 })));
+const cleared = await Promise.all(all.map(x => x.page.evaluate(() => {
+  const w = window.__ink.world;
+  return w.splits.length === 0 && !w.point?.scores.some(Boolean);
+})));
+check("rematch keeps room and clears all scores and splits", cleared.every(Boolean));
 const errs = all.flatMap((x) => x.errors);
 check("no page errors", errs.length === 0, errs.join(" | "));
 await browser.close();

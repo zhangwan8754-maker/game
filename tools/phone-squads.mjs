@@ -1,7 +1,7 @@
 // Touch-only lineup changes followed by a six-player game on the new map.
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
-import { launchBrowser, phone, tapOn, PHONE } from "./phone-lib.mjs";
+import { launchBrowser, phone, tapOn } from "./phone-lib.mjs";
 
 const browser = await launchBrowser();
 mkdirSync("shots", { recursive: true });
@@ -10,7 +10,7 @@ try {
   const { page } = device;
   const tap = (selector) => tapOn(device, selector);
   const count = async (selector, expected) => assert.equal(await page.locator(selector).count(), expected, selector);
-  await device.touch.tap(PHONE.width / 2, PHONE.height / 2);
+
   await tap("#vbots");
   await count(".slot.bot", 3);
   await tap('[data-group=teamSize] [data-v="3"]');

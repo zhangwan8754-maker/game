@@ -44,6 +44,7 @@ export function applyLayout(stage: HTMLElement, touchMode: boolean): boolean {
   root.setProperty("--sw", `${layout.w}px`);
   root.setProperty("--sh", `${layout.h}px`);
   document.body.classList.toggle("rot", rot);
+  document.body.classList.toggle("tiny", layout.w < 708 || layout.h < 360);
   document.body.classList.toggle("short", layout.h <= 540);
   return true;
 }
