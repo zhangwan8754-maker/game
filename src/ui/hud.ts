@@ -17,6 +17,7 @@ export class Hud {
   private readonly inkBox: HTMLElement;
   private readonly spec: HTMLElement;
   private readonly specTxt: HTMLElement;
+  private readonly diveHud: HTMLElement;
   private readonly vitals: HTMLElement;
   private readonly radio: HTMLElement;
   private readonly turf: HTMLElement;
@@ -52,6 +53,7 @@ export class Hud {
       </div>
       <div class="bar"><div class="a"></div><div class="b"></div></div>
       <div class="radio" hidden></div>
+      <div class="dive-hud" hidden></div>
       <div class="vitals"></div>
       <div class="cross"><i></i><i></i><i></i><i></i><b></b></div>
       <div class="ink"><div class="fill"></div><span>墨水</span></div>
@@ -74,6 +76,7 @@ export class Hud {
     this.spec = $(".spec");
     this.specTxt = $(".spec span");
     this.radio = $(".radio");
+    this.diveHud = $(".dive-hud");
     this.vitals = $(".vitals");
     this.turf = $(".turf");
     this.feed = $(".feed");
@@ -111,6 +114,8 @@ export class Hud {
 
   /** Team 0 on the left for everyone; our team's heads get a ring. */
   roster(world: World): void {
+    this.root.classList.toggle("expedition", !!world.dive);
+    this.diveHud.hidden = !world.dive;
     this.point.hidden = !world.point;
     this.radio.hidden = !world.point?.relay;
     this.root.classList.toggle("relay", !!world.point?.relay);
@@ -182,6 +187,7 @@ export class Hud {
     this.hitT -= dt;
     this.cross.classList.toggle("hit", this.hitT > 0);
     if (me) {
+      if (world.dive) this.updateDive(world, me);
       const hp = Math.ceil(me.hp);
       const status = this.touch ? "" : "   /   F 冲刺 " + (dashStatus(me, world.paint) || "就绪");
       const label = "HP " + hp + "   /   墨 " + Math.floor(me.ink) + status;
@@ -210,6 +216,23 @@ export class Hud {
       this.mapT = 0.25;
       this.drawMap(world, me);
     }
+  }
+
+  private updateDive(w: World, me: Player): void {
+    const d = w.dive!;
+    const room = d.room;
+    const goal = room.goal;
+    const n = d.progress(w);
+    const title = goal === "boss" ? (d.phaseTwo ? "狂暴渊主" : "渊主") + " HP " + (room.target - n)
+      : (goal === "hunt" ? "击倒" : goal === "paint" ? "累计涂地" : "夺点") + " " + n + " / " + room.target;
+    const s = d.strike;
+    const danger = !!s && Math.hypot(me.pos.x - s.x, me.pos.z - s.z) <= s.radius;
+    let status = goal === "hold" ? this.pointText.textContent ?? "" : d.boss ? "半血后落雷加快" :
+      goal === "paint" ? "涂空地或覆盖敌墨" : "小地图亮点是敌人";
+    if (s) status = (danger ? "落雷！快离开橙圈 " : "已离开落雷区 ") + s.left.toFixed(1) + "s";
+    const label = `第 ${d.run.floor} 层　${title}　<b>♥ ${d.lives}</b><i>${status}</i>`;
+    if (this.diveHud.innerHTML !== label) this.diveHud.innerHTML = label;
+    this.diveHud.classList.toggle("alert", danger);
   }
 
   private updatePoint(point: PointState, me: Player | undefined): void {
@@ -310,17 +333,17 @@ export class Hud {
       g.lineWidth = 1;
     }
     for (const p of world.players.values()) {
-      if (p.dead || !me || p.team !== me.team) continue;
+      if (p.dead || !me || (p.team !== me.team && (!world.dive || p.submerged))) continue;
       let u = 1 - (p.pos.x + a.def.halfX) / (a.def.halfX * 2);
       let v = 1 - (p.pos.z + a.def.halfZ) / (a.def.halfZ * 2);
       if (flip) {
         u = 1 - u;
         v = 1 - v;
       }
-      g.fillStyle = p.id === me.id ? "#fff" : "#1b1d2a";
+      g.fillStyle = p.id === me.id ? "#fff" : world.dive ? "#fdea53" : "#1b1d2a";
       g.strokeStyle = "#1b1d2a";
       g.beginPath();
-      g.arc(u * W, v * H, p.id === me.id ? 4.5 : 3.5, 0, Math.PI * 2);
+      g.arc(u * W, v * H, p.id === me.id ? 4.5 : world.dive ? 6 : 3.5, 0, Math.PI * 2);
       g.fill();
       g.stroke();
     }

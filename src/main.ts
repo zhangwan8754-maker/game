@@ -7,6 +7,9 @@
 import * as THREE from "three";
 import "./style.css";
 import "./ui/arena.css";
+import { DiveRun, encounter, newSeed, describe, type Chip } from "./game/dive";
+import { DiveBattle } from "./game/diveBattle";
+import { diveEntry, divePanel, collection } from "./ui/dive";
 import { home } from "./ui/home";
 import { lineup, setupControls, startLabel, bindSetup } from "./ui/setup";
 import { advanceRound } from "./game/round";
@@ -638,7 +641,7 @@ function frame(now: number): void {
     updateCamera(dt, m, mpos);
     drawEvents();
     world.paint.flush();
-    arenaView.update(tAll, world.point, camera);
+    arenaView.update(tAll, world.point, camera, world.dive?.strike);
     actors.update(dt, world, m?.team ?? 0, camPos, tAll, (p) => ({ pos: renderPos(p), yaw: interpYaw(p) }));
     hud.update(dt, world, m, world.state === "play");
     if (m && touch.visible) {
@@ -682,7 +685,7 @@ function countdownFeedback(): void {
 
 // ------------------------------------------------------------------ screens
 
-type ScreenName = "settings" | "pause" | "loadout" | "menu" | "setup" | "online" | "lobby" | "match" | "results" | "help" | "error";
+type ScreenName = "dive" | "settings" | "pause" | "loadout" | "menu" | "setup" | "online" | "lobby" | "match" | "results" | "help" | "error";
 let current: ScreenName = "menu";
 const screen = document.createElement("div");
 screen.className = "screen";
@@ -716,6 +719,7 @@ const on = (s: string, f: () => void) => {
 function onKey(code: string): void {
   if (code === "Escape" && role === "offline" && inMatch()) return togglePause();
   if (current === "results" && document.activeElement?.tagName !== "BUTTON" && resultsT > 2.5 && (code === "Enter" || code === "Space")) afterResults();
+  if (code === "Escape" && current === "dive") return menu();
   if (code === "Escape" && (current === "help" || current === "settings" || current === "loadout" || current === "setup" || current === "online")) menu();
   if (code === "KeyM") sfx.muted = !sfx.muted;
 }
@@ -740,6 +744,7 @@ function bindWeapons(after?: () => void): void {
 }
 
 function menu(): void {
+  dive = undefined;
   tourActive = false;
   show("menu", home(station, settings.name, settings.weapon, records), true);
   for (const b of screen.querySelectorAll<HTMLButtonElement>("[data-stop]")) {
@@ -750,12 +755,110 @@ function menu(): void {
       menu();
     };
   }
+  on("#dive", diveHome);
   on("#run", startTour);
   on("#settings", preferences);
   on("#loadout", loadout);
   on("#vbots", setupScreen);
   on("#online", onlineScreen);
   on("#help", help);
+}
+
+// Expedition screens never mutate custom setup, tour progress or the player's preferred weapon.
+let dive: DiveRun | undefined;
+let checkpoint = store.get("dive.v1", "");
+let diveBest = Number(store.get("dive.best", "0")) || 0;
+
+function diveHome(seedValue = newSeed()): void {
+  const saved = DiveRun.resume(checkpoint);
+  show("dive", diveEntry(dive?.weapon ?? saved?.weapon ?? settings.weapon, seedValue, saved, diveBest), true);
+  dive = undefined;
+  const seed = $("#dive-seed") as HTMLInputElement;
+  on("#shuffle", () => { seed.value = String(newSeed()); });
+  on("#dive-back", menu);
+  on("#continue-dive", () => { dive = saved; showDive(); });
+  let confirmed = !saved;
+  on("#begin-dive", () => {
+    if (!/^[1-9][0-9]{5}$/.test(seed.value)) {
+      $("#dive-note").textContent = "请输入 100000 到 999999 之间的六位种子。";
+      return;
+    }
+    if (!confirmed) {
+      confirmed = true;
+      $("#begin-dive").textContent = "确认覆盖";
+      $("#dive-note").textContent = "再次点击确认覆盖，原远征进度将丢失。";
+      return;
+    }
+    const weapon = ($("#dive-weapon") as HTMLSelectElement).value as WeaponId;
+    dive = new DiveRun(Number(seed.value), weapon);
+    showDive();
+  });
+}
+
+function saveDive(run: DiveRun): boolean {
+  checkpoint = run.checkpoint();
+  return store.set("dive.v1", checkpoint);
+}
+
+function showDive(): void {
+  const run = dive;
+  if (!run) return;
+  let stored = saveDive(run);
+  if (run.step === "end") {
+    diveBest = Math.max(diveBest, run.score);
+    stored = store.set("dive.best", String(diveBest)) && stored;
+  }
+  show("dive", divePanel(run, stored, diveBest), true);
+  on("#dive-back", menu);
+  on("#new-dive", diveHome);
+  on("#replay-dive", () => { dive = new DiveRun(run.seed, run.weapon); showDive(); });
+  for (const el of screen.querySelectorAll<HTMLElement>("[data-chip]")) {
+    const id = el.dataset.chip as Chip;
+    on(`[data-chip="${id}"]`, () => { run.install(id); showDive(); });
+  }
+  for (const el of screen.querySelectorAll<HTMLElement>("[data-door]")) {
+    const index = Number(el.dataset.door);
+    on(`[data-door="${index}"]`, () => {
+      const room = run.enter(index);
+      if (!room) return;
+      saveDive(run);
+      role = "offline";
+      myId = 0;
+      const fight = encounter(run, room, settings.name);
+      setup = fight.setup;
+      buildWorld(setup, fight.players, true);
+      world!.dive = new DiveBattle(run, room, world!);
+      hud.roster(world!);
+      enterMatch();
+    });
+  }
+}
+
+function finishDive(battle: DiveBattle, w: World): void {
+  const p = w.players.get(w.localId)!;
+  battle.run.finish(battle.outcome!, battle.lives, p.kills, w.clock);
+  sfx.whistle();
+  world = null;
+  setup = custom;
+  showBackdrop();
+  showDive();
+}
+
+function pauseDive(battle: DiveBattle): void {
+  const run = battle.run;
+  show("pause", `<div class="dive">
+    <div class="dive-kicker">远征暂停　/　第 ${run.floor} 层　♥ ${battle.lives}</div>
+    <h2>${describe(battle.room)}</h2>
+    <p>${battle.room.goal === "hold" ? "独占中央圈 2 秒后开始计分，潜入墨水时无法守点。" : "被击倒会消耗一次生命。时间耗尽则本次远征结束。"}
+       ${battle.room.bonus || battle.boss ? "离开橙色预警圈，避开落雷。" : ""}</p>
+    ${collection(run, true)}
+    <div class="dive-actions"><button class="dive-go" id="resume">继续</button><button id="abandon">放弃本次远征</button></div>
+  </div>`, true);
+  on("#resume", togglePause);
+  on("#abandon", () => {
+    $("#abandon").textContent = "确认放弃并清空进度";
+    on("#abandon", leaveOnline);
+  });
 }
 
 function startTour(): void {
@@ -1060,6 +1163,7 @@ function help(): void {
   show(
     "help",
     `<div class="card"><h1>怎么玩</h1>
+    <p><b>墨渊远征</b> · 选五层路线，同系两枚芯片能激活套装。补给线过关补命，险路躲避落雷后能多拿一枚芯片。层间自动暂存，战斗中放弃或关闭页面会失去本局。通关或失败后可用原种子再战。</p>
     <p><b>轮转战线</b> · 看小地图实线圈，每 30 秒换区，提前 8 秒用虚线预告。圈内己方墨比敌墨多，且至少有一名队员在圈内，就能每秒得 1 分。双方同时进圈也按墨色判定，潜伏和复活无敌不算在场。左右按出生方向标注。</p>
     <p><b>冲刺</b> · 在己方墨上按${touchMode ? "冲刺" : " F "}，沿移动方向突进 3 米，站定时朝前冲。耗墨 20，冷却 2 秒。冲刺会打断蓄力，期间无法攻击，仍会受伤。</p>
     <p><b>涂地对战</b> · 按终局面积判胜。局中横条保留未涂区域。</p>
@@ -1094,6 +1198,7 @@ function togglePause(): void {
   hudShow(false);
   document.exitPointerLock?.();
   document.body.classList.remove("playing");
+  if (world.dive) return pauseDive(world.dive);
   const info = tourActive ? TOUR[station].tip : "单机对战已暂停";
   show("pause", `<div class="card"><h1>${MODE_NAME[setup.mode]} · 暂停</h1>
     <p>${info}</p><div class="row"><button class="go" id="resume">继续</button><button id="retry">重新开始</button><button class="alt" id="quit">主菜单</button></div></div>`);
@@ -1119,6 +1224,7 @@ function showResults(): void {
   resultsT = 0;
   hudShow(false);
   clearInput();
+  if (world.dive) return finishDive(world.dive, world);
   const { scores: [a, b], winner } = world.result();
   let personal = "";
   const qualified = tourActive && participated(me()!);
@@ -1217,5 +1323,7 @@ if (q.get("room")) {
   const code = q.get("room")!.toUpperCase();
   if (!/^[A-Z0-9]{5}$/.test(code)) showError("房间码应为 5 位字母或数字。");
   else joinLobby(code, () => showError("没有这个房间（可能已经关闭，或者房主的游戏版本和你的不一样，双方都刷新一下）。"));
+} else if (/^[1-9][0-9]{5}$/.test(q.get("dive") ?? "")) {
+  diveHome(Number(q.get("dive")));
 } else menu();
 requestAnimationFrame(frame);

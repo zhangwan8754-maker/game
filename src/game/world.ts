@@ -13,6 +13,7 @@ import { BEAM, BOMB, HP, INK, MATCH, MOVE, SHOT, SPECIAL, type Team, WEAPONS, ty
 import { ControlPoint, type MatchMode, type ScoringPoint } from "./control";
 import { PHASE, RelayPoint } from "./relay";
 import type { Arena } from "../world/map";
+import type { DiveBattle } from "./diveBattle";
 import { moveDash } from "./dash";
 import { PaintGrid } from "../world/paint";
 
@@ -165,6 +166,7 @@ const _v = new THREE.Vector3();
 const _w = new THREE.Vector3();
 
 export class World {
+  dive?: DiveBattle;
   readonly paint: PaintGrid;
   readonly players = new Map<number, Player>();
   readonly shots: Shot[] = [];
@@ -227,6 +229,7 @@ export class World {
 
   /** A fresh match: clean turf, everyone home, scores zeroed. */
   reset(seconds: number, mode: MatchMode = "turf"): void {
+    this.dive = undefined;
     this.point = mode === "relay" ? new RelayPoint(this.paint, this.authority) : mode === "control" ? new ControlPoint() : null;
     this.splits = [];
     this.out.length = this.fx.length = 0;
@@ -549,6 +552,10 @@ export class World {
 
   hurt(q: Player, dmg: number, by: number): void {
     if (q.dead || q.shieldT > 0 || !this.authority) return;
+    if (this.dive) {
+      dmg = this.dive.damage(this, q, dmg, by);
+      if (!dmg) return;
+    }
     q.hp -= dmg;
     q.hpDelay = HP.regenDelay;
     this.emit({ k: "hit", id: q.id, by, dmg });
@@ -694,7 +701,7 @@ export class World {
         continue;
       }
       p.hpDelay -= dt;
-      if (p.hpDelay <= 0) p.hp = Math.min(HP.max, p.hp + HP.regen * dt);
+      if (p.hpDelay <= 0 && !(this.dive?.boss && p.id === 100)) p.hp = Math.min(HP.max, p.hp + HP.regen * dt);
       // Enemy ink stings.
       const under = this.paint.ownerAt(p.pos.x, p.pos.z);
       if (p.shieldT <= 0 && p.onGround && under !== 0 && under !== p.team + 1 && p.hp > MOVE.enemyInkHpFloor) {
