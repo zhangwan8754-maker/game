@@ -39,7 +39,7 @@ export function home(index: number, name: string, weapon: WeaponId, records: Rec
     return `<button data-stop="${i}" aria-label="${MAPS[s.map].name}" aria-pressed="${i === index}" class="${done ? "won" : ""}">0${i + 1}${done ? " ✓" : ""}</button>`;
   }).join("");
   return `<main class="deck">
-    <header><strong>INK<span>RUSH</span></strong><span class="tour-total">巡回胜章　${wins} / ${TOUR.length * WEAPON_ORDER.length}</span>
+    <header><strong>INK<span>RUSH</span></strong><button id="dive">墨渊远征 <i>肉鸽</i></button><span class="tour-total">巡回胜章　${wins} / ${TOUR.length * WEAPON_ORDER.length}</span>
     <button id="help">玩法</button><button id="settings">设置</button></header>
     <div class="deck-body">
       <section class="poster">

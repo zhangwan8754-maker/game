@@ -24,9 +24,10 @@ export function advanceRound(w: World, dt: number, brains: ReadonlyMap<number, B
     w.weapons(p, dt, e => w.emit(e));
   }
   w.step(dt);
+  w.dive?.step(w, dt);
   w.clock -= dt;
-  if (w.clock > 1e-8) return false;
-  w.clock = 0;
+  if (!w.dive?.outcome && w.clock > 1e-8) return false;
+  if (w.clock <= 1e-8) w.clock = 0;
   w.state = "results";
   return true;
 }

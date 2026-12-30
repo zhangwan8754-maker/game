@@ -59,6 +59,7 @@ class Blot {
     readonly p: Player,
     color: number,
     showTag: boolean,
+    boss: boolean,
   ) {
     this.inkMat = new THREE.MeshStandardMaterial({ color, roughness: 0.2, emissive: color, emissiveIntensity: 0.12 });
     const skin = new THREE.MeshStandardMaterial({ color: 0xf6efe6, roughness: 0.55 });
@@ -73,6 +74,18 @@ class Blot {
     this.crest.position.set(0, 1.18, -0.08);
     this.crest.castShadow = true;
     this.body.add(this.crest);
+    if (boss) {
+      const gold = new THREE.MeshStandardMaterial({ color: 0xffb636, emissive: 0xe74212, emissiveIntensity: 0.45 });
+      const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.31, 0.16, 10), gold);
+      crown.position.y = 1.49;
+      for (let i = 0; i < 6; i++) {
+        const a = i * Math.PI / 3;
+        const point = new THREE.Mesh(new THREE.ConeGeometry(0.13, 0.36, 4), gold);
+        point.position.set(Math.sin(a) * 0.3, 0.18, Math.cos(a) * 0.3);
+        crown.add(point);
+      }
+      this.body.add(crown);
+    }
     for (const sx of [-1, 1]) {
       const tuft = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), this.inkMat);
       tuft.position.set(sx * 0.32, 1.08, -0.28);
@@ -329,7 +342,7 @@ export class Actors {
       }
     for (const p of world.players.values())
       if (!this.blots.has(p.id)) {
-        const b = new Blot(p, this.colors[p.team], p.id !== world.localId);
+        const b = new Blot(p, this.colors[p.team], p.id !== world.localId, !!world.dive?.boss && p.id === 100);
         this.blots.set(p.id, b);
         this.group.add(b.root);
       }

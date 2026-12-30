@@ -6,6 +6,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { POINT_RADIUS, type PointState } from "../game/control";
+import type { Strike } from "../game/diveBattle";
 import type { PaintGrid } from "./paint";
 import type { Arena, Solid } from "./map";
 import { solidTop } from "./map";
@@ -20,6 +21,7 @@ export interface PaintUniforms {
   zoneRadius: { value: number };
   zoneX: { value: number };
   nextX: { value: number };
+  strike: { value: THREE.Vector4 };
   zoneColor: { value: THREE.Color };
 }
 
@@ -54,6 +56,7 @@ uniform float time;
 uniform float zoneRadius;
 uniform float zoneX;
 uniform float nextX;
+uniform vec4 strike;
 uniform vec3 zoneColor;
 float zoneGlow = 0.;
 float inkWet = 0.0;
@@ -94,6 +97,15 @@ ${NOISE}`,
       zoneGlow = rim + dash * (1.0 - smoothstep(0.04, 0.09, abs(r - zoneRadius + 0.38)));
       diffuseColor.rgb *= 0.3 + 0.7 * smoothstep(0.16, 0.26, line);
       diffuseColor.rgb = mix(diffuseColor.rgb, zoneColor, zoneGlow);
+    }
+    if (strike.z > 0.) {
+      float gap = length(vPW.xz - strike.xy) / strike.z;
+      float edgeBand = 1. - smoothstep(.025, .06, abs(gap - 1.));
+      float sweep = 1. - smoothstep(.016, .045, abs(gap - strike.w));
+      float stripes = step(0., sin((vPW.x + vPW.z) * 8.));
+      float inside = (1. - smoothstep(.97, 1., gap)) * (.38 + .18 * stripes);
+      vec3 warning = mix(vec3(1., .024, .006), vec3(1., .64, .08), max(sweep, edgeBand));
+      diffuseColor.rgb = mix(diffuseColor.rgb, warning, max(inside, max(edgeBand, sweep)));
     }
   }
 }`,
@@ -202,6 +214,7 @@ export class ArenaView {
       zoneRadius: { value: 0 },
       zoneX: { value: 0 },
       nextX: { value: 100 },
+      strike: { value: new THREE.Vector4() },
       zoneColor: { value: new THREE.Color(0xffffff) },
     };
     const dusk = def.time === "dusk";
@@ -346,7 +359,10 @@ export class ArenaView {
     this.uniforms.colorB.value.set(c[1]);
   }
 
-  update(t: number, point: PointState | null = null, camera?: THREE.Camera): void {
+  update(t: number, point: PointState | null = null, camera?: THREE.Camera, strike?: Strike): void {
+    const warning = this.uniforms.strike.value;
+    if (strike) warning.set(strike.x, strike.z, strike.radius, 1 - strike.left / strike.duration);
+    else warning.set(0, 0, 0, 0);
     const x = point?.relay?.x ?? 0;
     this.uniforms.zoneX.value = x;
     this.uniforms.nextX.value = point?.relay?.next ?? 100;

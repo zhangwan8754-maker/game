@@ -424,6 +424,14 @@ export class BotBrain {
       return;
     }
     this.mode = "paint";
+    // Pursuit in hunt rooms avoids spending the timer painting opposite ends of the map.
+    if (world.dive && p.id !== world.localId && (world.dive.boss || world.dive.room.goal === "hunt")) {
+      const player = world.players.get(world.localId)!;
+      if (!player.dead && !player.submerged) {
+        this.path = nav.path(p.pos.x, p.pos.z, player.pos.x, player.pos.z, 4000, 1.12) ?? [];
+        return;
+      }
+    }
     if (this.path.length > 2) return;
     this.goTo(this.find(world, 26, (o) => o !== p.team + 1), nav);
   }
